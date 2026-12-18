@@ -1,0 +1,37 @@
+{
+  "seconds": 60.57,
+  "kernel": {
+    "en0": {
+      "received": 11404,
+      "dropped": 0,
+      "backend": "BPF",
+      "buffer_size": 524288,
+      "sampled_at": 1797609381.883899,
+      "queue_depth": 0,
+      "queue_peak": 2610
+    },
+    "lo0": {
+      "received": 1440,
+      "dropped": 0,
+      "backend": "BPF",
+      "buffer_size": 524288,
+      "sampled_at": 1797609381.8620548,
+      "queue_depth": 0,
+      "queue_peak": 29
+    }
+  },
+  "failures": {},
+  "packets": 12844,
+  "reassembly": {
+    "ip_completed": 0,
+    "ip_buffered_bytes": 0,
+    "tcp_reordered": 0,
+    "tcp_retransmits": 28,
+    "tcp_buffered_bytes": 0,
+    "tcp_limits": {
+      "ranges": 0,
+      "distance": 0,
+      "memory": 0
+    }
+  }
+}

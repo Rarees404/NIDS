@@ -195,6 +195,7 @@ def _candidates(alert: Dict[str, Any]) -> Iterable[Tuple[str, Any]]:
     for proto in ("tls", "quic"):
         yield "TLS server name", (l7.get(proto) or {}).get("sni") if isinstance(l7.get(proto), dict) else None
     yield "DNS query", _dns_name(alert)
+    yield "DNS answer", ev.get("resolved_ip")
     host = http.get("host") or ev.get("host")
     yield "HTTP host", str(host).split(":")[0] if host else None
     if host and http.get("uri") and str(http.get("uri")).startswith("/"):

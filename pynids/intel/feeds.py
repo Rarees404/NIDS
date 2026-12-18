@@ -37,7 +37,11 @@ any relay means a Tor client is running here.
 """
 from __future__ import annotations
 
+import ipaddress
 import json
+import math
+import tempfile
+from functools import lru_cache
 import logging
 import time
 import urllib.request
@@ -276,42 +280,109 @@ def update_feeds(
     selected = [FEEDS_BY_NAME[n] for n in names] if names else list(FEEDS)
     results: List[FeedResult] = []
     for spec in selected:
+        attempted = time.time()
         try:
             entries = spec.parser(fetch(spec.url, timeout))
-            if not entries:
-                raise ValueError("feed returned no entries")
+            if not _valid_entries(spec.kind, entries):
+                raise ValueError("feed returned no usable indicators")
             payload = {"name": spec.name, "url": spec.url, "fetched": time.time(),
                        "entries": entries}
-            tmp = directory / f"{spec.name}.json.tmp"
-            tmp.write_text(json.dumps(payload), encoding="utf-8")
-            tmp.replace(directory / f"{spec.name}.json")
+            _write_json(directory / f"{spec.name}.json", payload)
             results.append(FeedResult(spec.name, True, len(entries)))
             logger.info("Feed %s updated: %d entries", spec.name, len(entries))
         except Exception as exc:  # noqa: BLE001 — one bad feed must not stop the rest
             results.append(FeedResult(spec.name, False, error=str(exc)))
             logger.warning("Feed %s failed: %s", spec.name, exc)
+        try:
+            _write_json(directory / f"{spec.name}.status.json",
+                        {"attempted": attempted, "ok": results[-1].ok})
+        except OSError as exc:
+            logger.warning("Cannot persist feed status for %s: %s", spec.name, exc)
     return results
+
+
+def _write_json(path: Path, payload: dict):
+    with tempfile.NamedTemporaryFile(dir=path.parent, mode="w", encoding="utf-8", delete=False) as f:
+        try:
+            json.dump(payload, f)
+            f.close()
+            Path(f.name).replace(path)
+        finally:
+            Path(f.name).unlink(missing_ok=True)
+
+
+def _valid_entries(kind: str, entries: Any) -> bool:
+    mapping = kind in ("trackers", "cert_sha1", "ja3")
+    if not entries or not isinstance(entries, dict if mapping else list):
+        return False
+    if mapping and not all(isinstance(v, str) for v in entries.values()):
+        return False
+    if not all(isinstance(k, str) and k.strip() for k in entries):
+        return False
+    if kind in ("ip", "doh_ip"):
+        for value in entries:
+            try:
+                ipaddress.ip_network(value, strict=False)
+                return True
+            except ValueError:
+                continue
+        return False
+    if kind in ("domain", "doh_domain", "trackers"):
+        return any("." in name and not any(c in name for c in " <>/") for name in entries)
+    if kind == "url":
+        return any(url.startswith(("https://", "http://")) for url in entries)
+    return True
 
 
 def _read_cache(directory: Path, name: str) -> Optional[Dict[str, Any]]:
     try:
-        return json.loads((directory / f"{name}.json").read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+        row = json.loads((directory / f"{name}.json").read_text(encoding="utf-8"))
+        if not isinstance(row, dict) or not _valid_entries(FEEDS_BY_NAME[name].kind, row.get("entries")):
+            return None
+        fetched = float(row["fetched"])
+        if not math.isfinite(fetched) or fetched <= 0 or fetched > time.time() + 300:
+            return None
+        row["fetched"] = fetched
+        return row
+    except (OSError, KeyError, TypeError, OverflowError, ValueError):
         return None
 
 
-def feed_status(directory: Optional[Path] = None) -> List[Dict[str, Any]]:
-    """Return one row per feed: name, description, entry count, fetch time."""
+@lru_cache(maxsize=128)
+def _summary(directory: Path, name: str, stamp: tuple) -> tuple:
+    # Cache only the small summary. A dashboard poll should not repeatedly
+    # decode tens of thousands of indicators.
+    row = _read_cache(directory, name)
+    return (len(row["entries"]), row["fetched"]) if row else (0, None)
+
+
+def feed_status(directory: Optional[Path] = None, stale_after: float = 12 * 3600) -> List[Dict[str, Any]]:
+    """Distinguish a failed refresh with usable data from loss of the feed."""
     directory = Path(directory) if directory else intel_dir()
+    now = time.time()
     rows = []
     for spec in FEEDS:
-        cached = _read_cache(directory, spec.name)
+        try:
+            stat = (directory / f"{spec.name}.json").stat()
+            count, fetched = _summary(directory, spec.name, (stat.st_ino, stat.st_mtime_ns, stat.st_size))
+            state = "fresh" if fetched else "invalid"
+        except OSError:
+            count, fetched, state = 0, None, "missing"
+        age = max(0, now - fetched) if fetched else None
+        if age is not None and stale_after > 0 and age > stale_after:
+            state = "stale"
+        try:
+            status = json.loads((directory / f"{spec.name}.status.json").read_text(encoding="utf-8"))
+            attempted = float(status["attempted"])
+            if not math.isfinite(attempted):
+                raise ValueError()
+            failed = status["ok"] is False and attempted >= (fetched or 0)
+        except (OSError, KeyError, TypeError, OverflowError, ValueError):
+            attempted, failed = None, False
         rows.append({
-            "name": spec.name,
-            "kind": spec.kind,
-            "description": spec.description,
-            "entries": len(cached["entries"]) if cached else 0,
-            "fetched": cached.get("fetched") if cached else None,
+            "name": spec.name, "kind": spec.kind, "description": spec.description,
+            "entries": count, "fetched": fetched, "age_seconds": age, "state": state,
+            "last_attempt": attempted, "refresh_failed": failed,
         })
     return rows
 
@@ -351,7 +422,8 @@ def load_into(intel: ThreatIntel, directory: Optional[Path] = None) -> int:
             continue
         for indicator in entries:
             if spec.kind == "ip":
-                if intel.add_network(indicator, spec.category, spec.severity, spec.description):
+                if intel.add_network(indicator, spec.category, spec.severity, spec.description,
+                                     source=spec.name, fetched=cached["fetched"]):
                     added += 1
             elif spec.kind == "url":
                 if intel.add_url(indicator, spec.category, spec.severity, spec.description):

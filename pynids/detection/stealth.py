@@ -535,7 +535,7 @@ class WebSocketDetector(BaseDetector):
             return
 
         host = http.get("host") or ""
-        uri = http.get("uri") or ""
+        uri = (http.get("uri") or "").split("?", 1)[0].split("#", 1)[0]
         ua = http.get("user_agent") or ""
         yield Alert(
             alert_type=AlertType.BEHAVIORAL,
@@ -582,7 +582,8 @@ class BeaconDetector(BaseDetector):
             return
 
         host = http.get("host") or ""
-        uri = http.get("uri") or ""
+        # Query strings frequently contain session identifiers.
+        uri = (http.get("uri") or "").split("?", 1)[0].split("#", 1)[0]
         method = http.get("method") or ""
         yield Alert(
             alert_type=AlertType.BEHAVIORAL,

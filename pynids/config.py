@@ -45,6 +45,7 @@ DEFAULT_CONFIG: Dict[str, Any] = {
         "exfil_threshold_bytes": 100 * 1024 * 1024,
         "beacon_min_connections": 6,
         "beacon_cv_threshold": 0.20,
+        "heartbeat_min_pairs": 8,  # exchanges on a persistent TCP connection (0 disables)
         "dga_nxdomain_threshold": 12,   # distinct failing domains per client (0 = off)
         "dga_window": 60,
         "beacon_max_interval": 86400,   # longest gap between check-ins still followed (seconds)

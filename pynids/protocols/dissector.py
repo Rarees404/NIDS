@@ -161,7 +161,9 @@ class _HttpRequestAssembler:
         return key in self._buffers
 
     def starts_request(self, payload: bytes) -> bool:
-        return self._START.match(payload) is not None
+        return self._START.match(payload) is not None or (
+            0 < len(payload) <= 8 and any(method.startswith(payload) for method in
+            (b"GET ", b"POST ", b"HEAD ", b"PUT ", b"DELETE ", b"OPTIONS ", b"PATCH ", b"CONNECT ", b"TRACE ")))
 
     def _complete(self, buf: bytes) -> bool:
         end = buf.find(b"\r\n\r\n")
@@ -213,6 +215,28 @@ _TLS_ASSEMBLER = _TlsRecordAssembler()
 _TLS_SERVER_FLIGHT = _TlsServerFlight()
 _HTTP_ASSEMBLER = _HttpRequestAssembler()
 _QUIC_ASSEMBLER = QuicClientHelloAssembler()
+_TLS_PREFIX: "OrderedDict[int, bytes]" = OrderedDict()
+_DNS_PREFIX: "OrderedDict[int, bytearray]" = OrderedDict()
+
+
+def _tcp_dns(stream: int, payload: bytes) -> list:
+    """Split consecutive TCP DNS records, including a split length prefix."""
+    data = _DNS_PREFIX.pop(stream, bytearray())
+    data.extend(payload)
+    pos, messages = 0, []
+    while pos + 2 <= len(data):
+        size = int.from_bytes(data[pos:pos + 2], "big")
+        end = pos + 2 + size
+        if end > len(data):
+            break
+        if size >= 12:
+            messages.append(_parse_dns(bytes(data[pos:end]), "tcp"))
+        pos = end
+    if pos < len(data):
+        _DNS_PREFIX[stream] = data[pos:] if pos else data
+        if len(_DNS_PREFIX) > 256:
+            _DNS_PREFIX.popitem(last=False)
+    return messages
 
 
 # ---------------------------------------------------------------------------
@@ -240,6 +264,19 @@ def dissect(meta: Dict[str, Any]) -> Dict[str, Any]:
         return {}
 
     layer7: Dict[str, Any] = {}
+    stream = meta.get("stream_id")
+    if proto == "tcp" and stream is not None:
+        # A first segment can contain too little to identify the handshake.
+        # Delay only the protocol parser. Raw byte predicates still see it.
+        if stream in _TLS_PREFIX:
+            payload = _TLS_PREFIX.pop(stream) + payload
+        if (len(payload) < 11 and payload.startswith(b"\x16")
+                and (len(payload) == 1 or payload[1] == 3)
+                and 53 not in (src_port, dst_port)):
+            _TLS_PREFIX[stream] = payload
+            if len(_TLS_PREFIX) > 4096:
+                _TLS_PREFIX.popitem(last=False)
+            return {"app_proto": "tls", "tls": {"partial": True}}
 
     # --- Port-independent stealth-protocol probes ---------------------------
     # WebRTC's STUN/TURN and HTTP/3's QUIC routinely fly over any UDP port
@@ -266,7 +303,7 @@ def dissect(meta: Dict[str, Any]) -> Dict[str, Any]:
     # on the well-known ports below.
     http_request = False
     if proto == "tcp":
-        http_key = (meta.get("src_ip"), src_port, meta.get("dst_ip"), dst_port)
+        http_key = (meta.get("stream_id"), meta.get("src_ip"), src_port, meta.get("dst_ip"), dst_port)
         if _HTTP_ASSEMBLER.pending(http_key) or _HTTP_ASSEMBLER.starts_request(payload):
             head = _HTTP_ASSEMBLER.feed(http_key, payload, meta.get("tcp_seq"))
             if head is None:
@@ -280,7 +317,7 @@ def dissect(meta: Dict[str, Any]) -> Dict[str, Any]:
 
     # TLS is recognised by its handshake bytes, whatever the port: command
     # servers and tunnels favour 8080, 4443, 9001 … as much as 443.
-    tls_key = (meta.get("src_ip"), src_port, meta.get("dst_ip"), dst_port)
+    tls_key = (meta.get("stream_id"), meta.get("src_ip"), src_port, meta.get("dst_ip"), dst_port)
     tls_handshake = proto == "tcp" and not http_request and (
         _is_tls_hello(payload, 0x01) or _is_tls_hello(payload, 0x02)
         or _TLS_ASSEMBLER.pending(tls_key) or _TLS_SERVER_FLIGHT.pending(tls_key))
@@ -291,7 +328,13 @@ def dissect(meta: Dict[str, Any]) -> Dict[str, Any]:
 
     elif (dst_port == 53 or src_port == 53) and not http_request:
         layer7["app_proto"] = "dns"
-        layer7["dns"] = _parse_dns(payload, proto)
+        if proto == "tcp" and stream is not None:
+            messages = _tcp_dns(stream, payload)
+            layer7["dns"] = messages[0] if messages else {"partial": True}
+            if len(messages) > 1:
+                layer7["additional_dns"] = messages[1:]
+        else:
+            layer7["dns"] = _parse_dns(payload, proto)
 
     elif http_request or dst_port in _HTTP_PORTS or src_port in _HTTP_PORTS:
         layer7["app_proto"] = "http"

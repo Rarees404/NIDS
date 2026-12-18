@@ -639,9 +639,8 @@ class BeaconingDetector(BaseDetector):
         self.cv_threshold = cv_threshold
         self.max_interval_seconds = max_interval_seconds
         self.max_pairs = max_pairs
-        # {(src_ip, server, dst_port) → deque[timestamps]}; server is an IP
-        # or "host:<name>"
-        self._history: Dict[Tuple[str, str, int], Deque[float]] = defaultdict(
+        # Never combine unrelated programs, transports or capture interfaces.
+        self._history: Dict[tuple, Deque[float]] = defaultdict(
             lambda: deque(maxlen=30)
         )
         self._alerted: set = set()
@@ -657,7 +656,7 @@ class BeaconingDetector(BaseDetector):
                     if not h or now - h[-1] > self.max_interval_seconds]:
             del self._history[key]
             self._alerted.discard(key)
-        if len(self._history) > self.max_pairs:
+        if len(self._history) >= self.max_pairs:
             # Over budget: forget the series that have been quiet the longest.
             stale = sorted(self._history, key=lambda k: self._history[k][-1])
             for key in stale[:len(self._history) - int(self.max_pairs * 0.9)]:
@@ -707,8 +706,16 @@ class BeaconingDetector(BaseDetector):
 
         ts = meta.get("timestamp", time.time())
         server = f"host:{str(host).lower()}" if verified else dst_ip
-        key: Tuple[str, str, int] = (src_ip, server, dst_port)
+        key = (src_ip, server, dst_port, meta.get("protocol"), meta.get("interface"),
+               meta.get("vlans"), context.get("exe") or context.get("app"))
+        if self.max_pairs <= 0:
+            return
+        if key not in self._history and len(self._history) >= self.max_pairs:
+            self.prune(ts)
         hist = self._history[key]
+        if hist and (ts < hist[-1] or ts - hist[-1] > self.max_interval_seconds):
+            hist.clear()
+            self._alerted.discard(key)
         hist.append(ts)
 
         if len(hist) < self.min_connections:
@@ -753,7 +760,7 @@ class BeaconingDetector(BaseDetector):
             target = f"{label} ({dst_ip}:{dst_port})" if label else f"{dst_ip}:{dst_port}"
             suffix = ("" if verified else
                       " — name claimed by the client, not seen in DNS" if host else
-                      " — bare IP with no DNS lookup")
+                      " — no DNS name confirmed")
             yield Alert(
                 alert_type=AlertType.BEHAVIORAL,
                 severity=severity,
@@ -768,7 +775,7 @@ class BeaconingDetector(BaseDetector):
                 protocol=meta.get("protocol"),
                 mitre_technique="T1071",
                 tags=["beaconing", "c2", "persistence"],
-                confidence=max(0.0, 1.0 - cv / self.cv_threshold),
+                confidence=max(0.0, 1.0 - cv / max(self.cv_threshold, 1e-9)),
                 evidence={
                     "mean_interval_seconds": round(mean, 2),
                     "stddev_seconds": round(stddev, 2),

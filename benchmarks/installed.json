@@ -1,0 +1,208 @@
+{
+  "started_utc": "2026-12-18T16:05:52.115491+00:00",
+  "elapsed": 90.02,
+  "initial": {
+    "uptime": 176,
+    "kernel": {
+      "en0": {
+        "backend": "BPF",
+        "received": 106976,
+        "dropped": 0,
+        "sampled_at": 1797609950.354795
+      },
+      "lo0": {
+        "backend": "BPF",
+        "received": 3861,
+        "dropped": 0,
+        "sampled_at": 1797609951.003721
+      }
+    },
+    "queue_drops": 0
+  },
+  "final": {
+    "uptime": 266,
+    "kernel": {
+      "en0": {
+        "backend": "BPF",
+        "received": 189974,
+        "dropped": 0,
+        "sampled_at": 1797610040.703404
+      },
+      "lo0": {
+        "backend": "BPF",
+        "received": 5878,
+        "dropped": 0,
+        "sampled_at": 1797610041.186101
+      }
+    },
+    "queue_drops": 0
+  },
+  "total": {
+    "interfaces": {
+      "en0": {
+        "received": 82998,
+        "dropped": 0,
+        "seconds": 90.35,
+        "drop_percent": 0.0
+      },
+      "lo0": {
+        "received": 2017,
+        "dropped": 0,
+        "seconds": 90.18,
+        "drop_percent": 0.0
+      }
+    },
+    "queue_drops": 0
+  },
+  "intervals": [
+    {
+      "interfaces": {
+        "en0": {
+          "received": 14911,
+          "dropped": 0,
+          "seconds": 16.05,
+          "drop_percent": 0.0
+        },
+        "lo0": {
+          "received": 495,
+          "dropped": 0,
+          "seconds": 16.09,
+          "drop_percent": 0.0
+        }
+      },
+      "queue_drops": 0
+    },
+    {
+      "interfaces": {
+        "en0": {
+          "received": 13334,
+          "dropped": 0,
+          "seconds": 14.08,
+          "drop_percent": 0.0
+        },
+        "lo0": {
+          "received": 305,
+          "dropped": 0,
+          "seconds": 14.38,
+          "drop_percent": 0.0
+        }
+      },
+      "queue_drops": 0
+    },
+    {
+      "interfaces": {
+        "en0": {
+          "received": 14745,
+          "dropped": 0,
+          "seconds": 16.02,
+          "drop_percent": 0.0
+        },
+        "lo0": {
+          "received": 306,
+          "dropped": 0,
+          "seconds": 14.69,
+          "drop_percent": 0.0
+        }
+      },
+      "queue_drops": 0
+    },
+    {
+      "interfaces": {
+        "en0": {
+          "received": 12902,
+          "dropped": 0,
+          "seconds": 14.1,
+          "drop_percent": 0.0
+        },
+        "lo0": {
+          "received": 297,
+          "dropped": 0,
+          "seconds": 14.07,
+          "drop_percent": 0.0
+        }
+      },
+      "queue_drops": 0
+    },
+    {
+      "interfaces": {
+        "en0": {
+          "received": 14436,
+          "dropped": 0,
+          "seconds": 16.04,
+          "drop_percent": 0.0
+        },
+        "lo0": {
+          "received": 307,
+          "dropped": 0,
+          "seconds": 16.06,
+          "drop_percent": 0.0
+        }
+      },
+      "queue_drops": 0
+    },
+    {
+      "interfaces": {
+        "en0": {
+          "received": 12670,
+          "dropped": 0,
+          "seconds": 14.06,
+          "drop_percent": 0.0
+        },
+        "lo0": {
+          "received": 307,
+          "dropped": 0,
+          "seconds": 14.89,
+          "drop_percent": 0.0
+        }
+      },
+      "queue_drops": 0
+    }
+  ],
+  "status": {
+    "state": "running",
+    "interfaces": [
+      "en0",
+      "lo0"
+    ],
+    "kernel": {
+      "lo0": {
+        "received": 5878,
+        "dropped": 0,
+        "backend": "BPF",
+        "buffer_size": 524288,
+        "sampled_at": 1797610041.186101,
+        "queue_depth": 0,
+        "queue_peak": 19
+      },
+      "en0": {
+        "received": 189974,
+        "dropped": 0,
+        "backend": "BPF",
+        "buffer_size": 524288,
+        "sampled_at": 1797610040.703404,
+        "queue_depth": 8,
+        "queue_peak": 296
+      }
+    },
+    "failure_counts": {},
+    "recent_failure_counts": {},
+    "reassembly": {
+      "ip_completed": 0,
+      "ip_buffered_bytes": 0,
+      "tcp_reordered": 15,
+      "tcp_retransmits": 112,
+      "tcp_buffered_bytes": 0,
+      "tcp_limits": {
+        "ranges": 0,
+        "distance": 0,
+        "memory": 0
+      }
+    },
+    "uptime": 266,
+    "rules": 77,
+    "capture_states": {
+      "en0": "listening",
+      "lo0": "listening"
+    }
+  }
+}

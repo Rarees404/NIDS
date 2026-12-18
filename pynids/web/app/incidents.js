@@ -189,10 +189,10 @@ function alertIncidentExtras(a) {
     if (ev.triggered_by && ev.triggered_by.alert_id) out.push(el("p", { class: "note" }, "Checked because of: ",
       el("button", { class: "link", onclick: () => openAlertById(ev.triggered_by.alert_id) }, String(ev.triggered_by.message || ev.triggered_by.rule_id).slice(0, 120))));
   }
-  const remote = ctx.remote_ip || (ctx.direction === "inbound" ? a.src_ip : a.dst_ip);
+  const remote = ev.resolved_ip || (ev.query_name ? null : ctx.remote_ip || (ctx.direction === "inbound" ? a.src_ip : a.dst_ip));
   const boxes = [];
   if (isPublicIp(remote)) boxes.push(reputationBox(iocTypeOfIp(remote), remote));
-  const host = ctx.remote_host || ev.sni || ev.query_name || ((ev.layer7 || {}).dns || {}).query_name || ((ev.layer7 || {}).tls || {}).sni;
+  const host = ev.cname_target || ev.query_name || ev.sni || ctx.remote_host || ((ev.layer7 || {}).dns || {}).query_name || ((ev.layer7 || {}).tls || {}).sni;
   if (host && /^[a-z0-9.-]+\.[a-z]{2,}$/i.test(host)) boxes.push(reputationBox("domain", String(host).toLowerCase()));
   if (boxes.length) out.push(el("h4", { text: "Reputation" }), ...boxes);
   return out;

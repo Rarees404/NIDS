@@ -1,0 +1,399 @@
+{
+  "started_utc": "2026-12-18T11:37:35.744710+00:00",
+  "elapsed": 600.01,
+  "initial": {
+    "uptime": 495,
+    "kernel": {
+      "en0": {
+        "backend": "BPF",
+        "received": 44769,
+        "dropped": 19,
+        "sampled_at": 1797593854.2224908
+      },
+      "lo0": {
+        "backend": "BPF",
+        "received": 11919,
+        "dropped": 49,
+        "sampled_at": 1797593855.749202
+      }
+    },
+    "queue_drops": 0
+  },
+  "final": {
+    "uptime": 1095,
+    "kernel": {
+      "en0": {
+        "backend": "BPF",
+        "received": 639639,
+        "dropped": 1599,
+        "sampled_at": 1797594454.666542
+      },
+      "lo0": {
+        "backend": "BPF",
+        "received": 30234,
+        "dropped": 98,
+        "sampled_at": 1797594455.41503
+      }
+    },
+    "queue_drops": 0
+  },
+  "total": {
+    "interfaces": {
+      "en0": {
+        "received": 594870,
+        "dropped": 1580,
+        "seconds": 600.44,
+        "drop_percent": 0.2656
+      },
+      "lo0": {
+        "received": 18315,
+        "dropped": 49,
+        "seconds": 599.67,
+        "drop_percent": 0.26754
+      }
+    },
+    "queue_drops": 0
+  },
+  "intervals": [
+    {
+      "interfaces": {
+        "en0": {
+          "received": 7882,
+          "dropped": 0,
+          "seconds": 30.02,
+          "drop_percent": 0.0
+        },
+        "lo0": {
+          "received": 696,
+          "dropped": 0,
+          "seconds": 29.76,
+          "drop_percent": 0.0
+        }
+      },
+      "queue_drops": 0
+    },
+    {
+      "interfaces": {
+        "en0": {
+          "received": 7374,
+          "dropped": 0,
+          "seconds": 29.8,
+          "drop_percent": 0.0
+        },
+        "lo0": {
+          "received": 690,
+          "dropped": 21,
+          "seconds": 28.41,
+          "drop_percent": 3.04348
+        }
+      },
+      "queue_drops": 0
+    },
+    {
+      "interfaces": {
+        "en0": {
+          "received": 22481,
+          "dropped": 53,
+          "seconds": 30.62,
+          "drop_percent": 0.23575
+        },
+        "lo0": {
+          "received": 674,
+          "dropped": 0,
+          "seconds": 30.75,
+          "drop_percent": 0.0
+        }
+      },
+      "queue_drops": 0
+    },
+    {
+      "interfaces": {
+        "en0": {
+          "received": 64402,
+          "dropped": 328,
+          "seconds": 30.15,
+          "drop_percent": 0.5093
+        },
+        "lo0": {
+          "received": 760,
+          "dropped": 0,
+          "seconds": 31.07,
+          "drop_percent": 0.0
+        }
+      },
+      "queue_drops": 0
+    },
+    {
+      "interfaces": {
+        "en0": {
+          "received": 43385,
+          "dropped": 312,
+          "seconds": 30.52,
+          "drop_percent": 0.71914
+        },
+        "lo0": {
+          "received": 690,
+          "dropped": 0,
+          "seconds": 28.46,
+          "drop_percent": 0.0
+        }
+      },
+      "queue_drops": 0
+    },
+    {
+      "interfaces": {
+        "en0": {
+          "received": 4787,
+          "dropped": 0,
+          "seconds": 29.5,
+          "drop_percent": 0.0
+        },
+        "lo0": {
+          "received": 656,
+          "dropped": 0,
+          "seconds": 30.14,
+          "drop_percent": 0.0
+        }
+      },
+      "queue_drops": 0
+    },
+    {
+      "interfaces": {
+        "en0": {
+          "received": 44157,
+          "dropped": 0,
+          "seconds": 30.75,
+          "drop_percent": 0.0
+        },
+        "lo0": {
+          "received": 926,
+          "dropped": 22,
+          "seconds": 30.6,
+          "drop_percent": 2.37581
+        }
+      },
+      "queue_drops": 0
+    },
+    {
+      "interfaces": {
+        "en0": {
+          "received": 48478,
+          "dropped": 69,
+          "seconds": 30.07,
+          "drop_percent": 0.14233
+        },
+        "lo0": {
+          "received": 646,
+          "dropped": 0,
+          "seconds": 30.77,
+          "drop_percent": 0.0
+        }
+      },
+      "queue_drops": 0
+    },
+    {
+      "interfaces": {
+        "en0": {
+          "received": 56053,
+          "dropped": 0,
+          "seconds": 30.04,
+          "drop_percent": 0.0
+        },
+        "lo0": {
+          "received": 655,
+          "dropped": 0,
+          "seconds": 28.32,
+          "drop_percent": 0.0
+        }
+      },
+      "queue_drops": 0
+    },
+    {
+      "interfaces": {
+        "en0": {
+          "received": 45322,
+          "dropped": 0,
+          "seconds": 28.1,
+          "drop_percent": 0.0
+        },
+        "lo0": {
+          "received": 722,
+          "dropped": 0,
+          "seconds": 30.61,
+          "drop_percent": 0.0
+        }
+      },
+      "queue_drops": 0
+    },
+    {
+      "interfaces": {
+        "en0": {
+          "received": 36198,
+          "dropped": 0,
+          "seconds": 30.06,
+          "drop_percent": 0.0
+        },
+        "lo0": {
+          "received": 754,
+          "dropped": 0,
+          "seconds": 30.15,
+          "drop_percent": 0.0
+        }
+      },
+      "queue_drops": 0
+    },
+    {
+      "interfaces": {
+        "en0": {
+          "received": 26442,
+          "dropped": 0,
+          "seconds": 30.1,
+          "drop_percent": 0.0
+        },
+        "lo0": {
+          "received": 677,
+          "dropped": 0,
+          "seconds": 30.36,
+          "drop_percent": 0.0
+        }
+      },
+      "queue_drops": 0
+    },
+    {
+      "interfaces": {
+        "en0": {
+          "received": 18647,
+          "dropped": 43,
+          "seconds": 30.1,
+          "drop_percent": 0.2306
+        },
+        "lo0": {
+          "received": 619,
+          "dropped": 0,
+          "seconds": 30.15,
+          "drop_percent": 0.0
+        }
+      },
+      "queue_drops": 0
+    },
+    {
+      "interfaces": {
+        "en0": {
+          "received": 25873,
+          "dropped": 0,
+          "seconds": 30.08,
+          "drop_percent": 0.0
+        },
+        "lo0": {
+          "received": 643,
+          "dropped": 0,
+          "seconds": 30.48,
+          "drop_percent": 0.0
+        }
+      },
+      "queue_drops": 0
+    },
+    {
+      "interfaces": {
+        "en0": {
+          "received": 25324,
+          "dropped": 6,
+          "seconds": 30.09,
+          "drop_percent": 0.02369
+        },
+        "lo0": {
+          "received": 588,
+          "dropped": 0,
+          "seconds": 28.1,
+          "drop_percent": 0.0
+        }
+      },
+      "queue_drops": 0
+    },
+    {
+      "interfaces": {
+        "en0": {
+          "received": 17214,
+          "dropped": 0,
+          "seconds": 30.07,
+          "drop_percent": 0.0
+        },
+        "lo0": {
+          "received": 600,
+          "dropped": 0,
+          "seconds": 30.13,
+          "drop_percent": 0.0
+        }
+      },
+      "queue_drops": 0
+    },
+    {
+      "interfaces": {
+        "en0": {
+          "received": 19834,
+          "dropped": 0,
+          "seconds": 30.11,
+          "drop_percent": 0.0
+        },
+        "lo0": {
+          "received": 802,
+          "dropped": 0,
+          "seconds": 31.78,
+          "drop_percent": 0.0
+        }
+      },
+      "queue_drops": 0
+    },
+    {
+      "interfaces": {
+        "en0": {
+          "received": 16368,
+          "dropped": 0,
+          "seconds": 30.09,
+          "drop_percent": 0.0
+        },
+        "lo0": {
+          "received": 896,
+          "dropped": 0,
+          "seconds": 29.98,
+          "drop_percent": 0.0
+        }
+      },
+      "queue_drops": 0
+    },
+    {
+      "interfaces": {
+        "en0": {
+          "received": 28631,
+          "dropped": 729,
+          "seconds": 30.1,
+          "drop_percent": 2.54619
+        },
+        "lo0": {
+          "received": 3307,
+          "dropped": 6,
+          "seconds": 29.62,
+          "drop_percent": 0.18143
+        }
+      },
+      "queue_drops": 0
+    },
+    {
+      "interfaces": {
+        "en0": {
+          "received": 36018,
+          "dropped": 40,
+          "seconds": 30.07,
+          "drop_percent": 0.11106
+        },
+        "lo0": {
+          "received": 2314,
+          "dropped": 0,
+          "seconds": 30.05,
+          "drop_percent": 0.0
+        }
+      },
+      "queue_drops": 0
+    }
+  ]
+}

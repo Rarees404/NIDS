@@ -493,3 +493,30 @@ def test_failed_update_reinstalls_previous_dependencies(tmp_path, monkeypatch):
     assert any(a[0] == "reset" for a in gits)
     pips = [a for a in runs if "pip" in a]
     assert len(pips) == 2  # the update's install, then the rollback's
+
+
+def test_native_delivery_and_evidence_require_authentication(server):
+    from pynids.alerts.model import Alert, AlertType, Severity
+    from pynids.response.notify import NotificationOutput
+    notifier = NotificationOutput(poster=lambda *a, **kw: False)
+    srv = server(notifier=notifier)
+    poll = "/api/notifications/poll"
+    event = Alert(AlertType.BEHAVIORAL, Severity.HIGH, "review", evidence={"sample": "details"})
+    url = f"/api/alerts/{event.alert_id}?bundle=1"
+    try:
+        assert request(srv.port, "GET", url, token=None)[0].status == 401
+        assert request(srv.port, "POST", poll, token=None)[0].status == 401
+        assert request(srv.port, "POST", poll + "?token=" + TOKEN, token=None)[0].status == 403
+        assert request(srv.port, "POST", poll, headers={"Origin": "https://example.com"})[0].status == 403
+        assert request(srv.port, "POST", poll)[0].status == 200
+        srv.ctx.live.emit(event)
+        notifier.emit(event)
+        response, payload = request(srv.port, "POST", poll)
+        assert response.status == 200
+        assert json.loads(payload)["banner"]["alert_id"] == event.alert_id
+        response, payload = request(srv.port, "GET", url)
+        assert response.status == 200 and response.getheader("Cache-Control") == "no-store"
+        assert json.loads(payload)["alert"]["evidence"]["sample"] == "details"
+        assert json.loads(request(srv.port, "POST", poll, {"ack": event.alert_id})[1])["banner"] is None
+    finally:
+        notifier.close()

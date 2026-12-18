@@ -29,6 +29,7 @@ def client_hello(sni: str, alpn=("h2",), key_share_len: int = 1216, ech: bool = 
     alpn_list = b"".join(bytes([len(p)]) + p.encode() for p in alpn)
     exts = b"".join([
         ext(0x3A3A, b""),
+        ext(0x002B, b"\x04\x03\x04\x03\x03"),  # supported_versions: TLS 1.3 and 1.2
         ext(0x0033, struct.pack("!HHH", key_share_len + 4, 0x11EC, key_share_len) + b"\x00" * key_share_len),
         ext(0x0000, struct.pack("!HBH", len(name) + 3, 0, len(name)) + name),
         ext(0x0010, struct.pack("!H", len(alpn_list)) + alpn_list),

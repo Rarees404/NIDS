@@ -45,6 +45,7 @@ brute_force:
 # Behavioral detection
 # ---------------------------------------------------------------------------
 behavioral:
+  heartbeat_min_pairs: 8       # Periodic two-way exchanges on one TCP connection. Set 0 to disable.
   dns_entropy_threshold: 3.5  # Shannon entropy (bits) above = suspicious
   dns_length_threshold: 50    # Query name length above = suspicious
   exfil_threshold_bytes: 104857600  # 100 MiB uploaded by one connection before a "large upload" alert

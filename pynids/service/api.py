@@ -207,6 +207,26 @@ class ServiceContext:
         finally:
             conn.close()
 
+    def investigation_bundle(self, alert: Dict[str, Any]) -> Dict[str, Any]:
+        """Collect direct evidence links only. Never run a lookup or AI request."""
+        evidence = alert.get("evidence") or {}
+        references = [*(evidence.get("chain") or []), *(evidence.get("supporting_alerts") or []),
+                      evidence.get("triggered_by"), (alert.get("context") or {}).get("response")]
+        ids = list(dict.fromkeys(r["alert_id"] for r in references
+                                 if isinstance(r, dict) and isinstance(r.get("alert_id"), str)
+                                 and r["alert_id"] != alert["alert_id"]))
+        related, missing = [], []
+        for record_id in ids[:50]:
+            record = self.find_alert(record_id)
+            if record:
+                related.append(record)
+            else:
+                missing.append(record_id)
+        blocks = [vars(b) for b in self.blocker.list() if b.alert_id == alert["alert_id"]] if self.blocker else []
+        return {"schema": "pynids.alert.v1", "exported_at": time.time(), "alert": alert,
+                "related_alerts": related, "missing_alert_ids": missing, "omitted_alert_ids": ids[50:],
+                "current_blocks_for_alert": blocks}
+
 
 # ---------------------------------------------------------------------------
 # Row helpers
@@ -394,7 +414,9 @@ class _Handler(BaseHTTPRequestHandler):
             data = ctx.live.summary()
             data["status"] = ctx.status()
             data["level"] = _threat_level(ctx.live)
-            data["blocked"] = len(ctx.blocker.list()) if ctx.blocker else 0
+            entries = ctx.blocker.list() if ctx.blocker else []
+            data["simulated_blocks"] = sum(bool(getattr(e, "simulated", False)) for e in entries)
+            data["blocked"] = len(entries) - data["simulated_blocks"]
             self._send_json(data)
         elif method == "GET" and path == "/api/alerts":
             self._send_json(self._alerts(query))
@@ -437,9 +459,18 @@ class _Handler(BaseHTTPRequestHandler):
             if alert:
                 if ctx.incidents is not None:
                     alert = {**alert, "incident_id": ctx.incidents.incident_of(alert["alert_id"])}
-                self._send_json(alert)
+                if query.get("bundle") == ["1"]:
+                    self._send_json(ctx.investigation_bundle(alert))
+                else:
+                    self._send_json(alert)
             else:
                 self._error(HTTPStatus.NOT_FOUND, "alert not found")
+        elif method == "POST" and path == "/api/notifications/poll":
+            if not self._token_ok(self.headers.get("X-PyNIDS-Token") or ""):
+                self._error(HTTPStatus.FORBIDDEN, "native client token required")
+                return
+            ack = self._body().get("ack")
+            self._send_json({"banner": ctx.notifier.poll(ack) if ctx.notifier else None})
         elif method == "POST" and path == "/api/notifications":
             if not ctx.notifier:
                 self._error(HTTPStatus.NOT_IMPLEMENTED, "notifications unavailable")
@@ -560,10 +591,12 @@ class _Handler(BaseHTTPRequestHandler):
                 seen.add(key)
                 rows.append(b)
         host = self._host_counts()
+        status = self.ctx.status()
         return {
             "flagged_programs": host.get("flagged_programs"),
             "exposed_ports": host.get("exposed_ports"),
-            "paused": bool(self.ctx.status().get("paused")),
+            "paused": bool(status.get("paused")),
+            "degraded": bool(status.get("warnings")),
             "recent_notable": len(notable),
             "recent_high": sum(1 for a in notable if _SEV_NUM.get(a.get("severity"), 0) >= 3),
             "notable_alerts": rows[:3],
@@ -575,7 +608,7 @@ class _Handler(BaseHTTPRequestHandler):
             "trackers": k.get("tracker", 0) + k.get("beacon", 0),
             "leaks": k.get("webrtc", 0) + k.get("localhost", 0),
             "encrypted_dns": k.get("doh", 0),
-            "blocked": len(self.ctx.blocker.list()) if self.ctx.blocker else 0,
+            "blocked": len(self.ctx.blocker.list()) if self.ctx.blocker and not status.get("dry_run") else 0,
             "pps": s["rates"]["pps"],
             "bps": s["rates"]["bps"],
             "series_bps": s["rates"]["series_bps"][-30:],
@@ -583,7 +616,7 @@ class _Handler(BaseHTTPRequestHandler):
             "countries": s["country_count"],
             "last_alert": s["last_alert"],
             "uptime": s["uptime"],
-            "status": self.ctx.status().get("state", "running"),
+            "status": status.get("state", "running"),
         }
 
     def _alerts(self, query: Dict[str, List[str]]) -> List[Dict[str, Any]]:

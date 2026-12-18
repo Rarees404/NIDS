@@ -1,0 +1,195 @@
+{
+  "started_utc": "2026-12-18T11:48:01.231175+00:00",
+  "elapsed": 120.03,
+  "initial": {
+    "uptime": 1120,
+    "kernel": {
+      "en0": {
+        "backend": "BPF",
+        "received": 674458,
+        "dropped": 1982,
+        "sampled_at": 1797594480.7290828
+      },
+      "lo0": {
+        "backend": "BPF",
+        "received": 32311,
+        "dropped": 110,
+        "sampled_at": 1797594479.658601
+      }
+    },
+    "queue_drops": 0
+  },
+  "final": {
+    "uptime": 1240,
+    "kernel": {
+      "en0": {
+        "backend": "BPF",
+        "received": 844199,
+        "dropped": 4970,
+        "sampled_at": 1797594600.972831
+      },
+      "lo0": {
+        "backend": "BPF",
+        "received": 42281,
+        "dropped": 110,
+        "sampled_at": 1797594599.5247538
+      }
+    },
+    "queue_drops": 0
+  },
+  "total": {
+    "interfaces": {
+      "en0": {
+        "received": 169741,
+        "dropped": 2988,
+        "seconds": 120.24,
+        "drop_percent": 1.76033
+      },
+      "lo0": {
+        "received": 9970,
+        "dropped": 0,
+        "seconds": 119.87,
+        "drop_percent": 0.0
+      }
+    },
+    "queue_drops": 0
+  },
+  "intervals": [
+    {
+      "interfaces": {
+        "en0": {
+          "received": 17242,
+          "dropped": 924,
+          "seconds": 14.03,
+          "drop_percent": 5.35901
+        },
+        "lo0": {
+          "received": 1324,
+          "dropped": 0,
+          "seconds": 16.45,
+          "drop_percent": 0.0
+        }
+      },
+      "queue_drops": 0
+    },
+    {
+      "interfaces": {
+        "en0": {
+          "received": 17711,
+          "dropped": 0,
+          "seconds": 16.04,
+          "drop_percent": 0.0
+        },
+        "lo0": {
+          "received": 1194,
+          "dropped": 0,
+          "seconds": 14.56,
+          "drop_percent": 0.0
+        }
+      },
+      "queue_drops": 0
+    },
+    {
+      "interfaces": {
+        "en0": {
+          "received": 14951,
+          "dropped": 399,
+          "seconds": 14.03,
+          "drop_percent": 2.66872
+        },
+        "lo0": {
+          "received": 1612,
+          "dropped": 0,
+          "seconds": 14.58,
+          "drop_percent": 0.0
+        }
+      },
+      "queue_drops": 0
+    },
+    {
+      "interfaces": {
+        "en0": {
+          "received": 20574,
+          "dropped": 359,
+          "seconds": 16.02,
+          "drop_percent": 1.74492
+        },
+        "lo0": {
+          "received": 1172,
+          "dropped": 0,
+          "seconds": 15.35,
+          "drop_percent": 0.0
+        }
+      },
+      "queue_drops": 0
+    },
+    {
+      "interfaces": {
+        "en0": {
+          "received": 25411,
+          "dropped": 600,
+          "seconds": 14.05,
+          "drop_percent": 2.36118
+        },
+        "lo0": {
+          "received": 1126,
+          "dropped": 0,
+          "seconds": 15.33,
+          "drop_percent": 0.0
+        }
+      },
+      "queue_drops": 0
+    },
+    {
+      "interfaces": {
+        "en0": {
+          "received": 31931,
+          "dropped": 14,
+          "seconds": 16.02,
+          "drop_percent": 0.04384
+        },
+        "lo0": {
+          "received": 1088,
+          "dropped": 0,
+          "seconds": 14.6,
+          "drop_percent": 0.0
+        }
+      },
+      "queue_drops": 0
+    },
+    {
+      "interfaces": {
+        "en0": {
+          "received": 19874,
+          "dropped": 412,
+          "seconds": 14.02,
+          "drop_percent": 2.07306
+        },
+        "lo0": {
+          "received": 1140,
+          "dropped": 0,
+          "seconds": 14.89,
+          "drop_percent": 0.0
+        }
+      },
+      "queue_drops": 0
+    },
+    {
+      "interfaces": {
+        "en0": {
+          "received": 22047,
+          "dropped": 280,
+          "seconds": 16.03,
+          "drop_percent": 1.27001
+        },
+        "lo0": {
+          "received": 1314,
+          "dropped": 0,
+          "seconds": 14.11,
+          "drop_percent": 0.0
+        }
+      },
+      "queue_drops": 0
+    }
+  ]
+}

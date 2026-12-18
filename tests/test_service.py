@@ -131,6 +131,13 @@ class TestPfBlocker:
         assert not b.list()
         policy.emit(alert(alert_type=AlertType.THREAT_INTEL, severity=Severity.CRITICAL,
                           context={"remote_ip": "93.184.215.14", "direction": "outbound"}))
+        assert not b.list()  # a verdict without a direct IP match is insufficient
+        policy.emit(alert(alert_type=AlertType.THREAT_INTEL, severity=Severity.CRITICAL,
+                          protocol="tcp", dst_port=443,
+                          context={"remote_ip": "93.184.215.14", "direction": "outbound",
+                                   "flow": {"initiator": "10.0.0.2", "history": "S"}},
+                          evidence={"matched_endpoint": "destination", "category": "c2",
+                                    "matched_indicator": "93.184.215.14/32", "feed": "local"}))
         assert b.is_blocked("93.184.215.14")
 
 

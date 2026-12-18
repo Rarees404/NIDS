@@ -43,7 +43,7 @@ PyNIDS is an **enterprise-grade, pure-Python Network Intrusion Detection System*
 
 | Capability | Implementation |
 |---|---|
-| Live packet capture | Scapy's BPF / `AF_PACKET` listen socket, raw frames decoded with `struct`, bounded thread-safe queue |
+| Live packet capture | Buffered BPF on macOS, Scapy `AF_PACKET` on Linux, raw frames decoded with `struct`, bounded thread-safe queue |
 | PCAP/PCAPNG replay | Scapy `PcapReader` |
 | Protocol dissection | Pure-Python HTTP/DNS/TLS/SSH/SMTP parsers |
 | Stateful flow tracking | In-memory 5-tuple connection table with TCP state machine |
@@ -112,7 +112,7 @@ PyNIDS/
 │   └── enterprise.yaml             # Full config with all tuneable parameters
 ├── rules/
 │   ├── sample_rules.yaml           # Minimal rule example
-│   └── enterprise_rules.yaml       # Link to pynids/rules/default_rules.yaml (55 tuned rules, loaded by default)
+│   └── enterprise_rules.yaml       # Link to pynids/rules/default_rules.yaml (77 tuned rules, loaded by default)
 ├── intel/
 │   ├── known_bad_ips.yaml          # CIDR-based bad IP feed
 │   └── malicious_domains.yaml      # Domain/suffix blocklist feed
@@ -191,7 +191,7 @@ PyNIDS/
 
 The function is intentionally **non-throwing**: non-IP packets (ARP, pure Ethernet) return a dict with most fields set to `None`. The engine handles `None` gracefully throughout.
 
-### 4.2 `sniff_live(iface, engine_callback, bpf_filter, packet_queue_size, raw_callback, stop_event)`
+### 4.2 `sniff_live(iface, engine_callback, bpf_filter, packet_queue_size, raw_callback, stop_event, on_ready, failures, drain_on_stop)`
 
 ```
 Reader thread ("bpf-en0")                  Calling thread
@@ -203,10 +203,13 @@ for each buffered frame:                     link, frame, ts = queue.get(0.2 s)
   (counted + dropped if queue full)
 ```
 
-- Opens Scapy's platform listen socket (`conf.L2listen`: BPF on macOS, `AF_PACKET` on Linux) and reads frames with `recv_raw()`, so no Scapy packet objects are created. One BPF read can return many frames; the reader drains them all before selecting again.
+- On macOS the reader requests 512 KiB before binding each BPF socket, checks the size accepted by the kernel and iterates through all frames in a read. Scapy provides the fallback socket and Linux `AF_PACKET`. No Scapy packet objects are created on the live path.
+- Each interface queues at most 32,768 frames and 32 MiB of frame data by default. Metadata and Python objects use additional memory. The isolated capture benchmark sets `drain_on_stop` to finish queued inspection after closing the measurement window.
 - `raw_callback` receives each raw frame with its timestamp and pcap link type (the rolling PCAP recorder uses it).
 - The calling thread decodes and runs the engine; it raises `OSError` if the reader dies (interface removed), which the daemon turns into a retry.
-- **Back-pressure**: if the engine cannot keep up, packets are silently dropped (with a warning logged every 1000th drop). This prevents memory exhaustion under burst traffic.
+- The reader discards frames when the queue is full. It counts every such drop and logs the first and every thousandth. A separate sampler reads macOS BPF or Linux AF_PACKET socket counters every two seconds and at reader exit. `status.kernel` carries session totals by interface and marks unsupported backends unavailable. These counters do not cover upstream network loss.
+- The authenticated `/api/summary` response includes `status.capture_states` per interface, `status.failure_counts` since startup, `status.recent_failure_counts` over the last 60 one-second buckets and `status.warnings`. A reader can be starting, listening, retrying or denied. Capture errors retain the last five entries. The socket opening successfully clears the retry warning even on a quiet link.
+- Processing, output, recording and queue failures produce warnings for 60 seconds after the most recent occurrence. SQLite retry warnings persist until buffered writes succeed. The widget gets only a `degraded` boolean for these diagnostics. The public `/api/health` endpoint reports API liveness.
 - On `KeyboardInterrupt` the sniffer is stopped cleanly and the final drop count is logged.
 
 Requires **root/administrator privileges** (raw socket access).
@@ -477,19 +480,16 @@ The lock covers steps 1–4 to ensure each packet is fully processed before the 
 
 ### 7.3 Rule files and hot-reload
 
-`rules_path` is one file or a list of files. `load_rule_files()` merges them in order: a rule in a later file **replaces** the rule with the same `id`, and an entry without `match` is a partial override merged over the earlier rule (`{id: X, enabled: false}`, `{id: X, severity: LOW}`). A missing file is skipped.
+`rules_path` is one file or a list of files. `load_rule_files()` merges them in order: a rule in a later file **replaces** the rule with the same `id`, and an entry without `match` is a partial override merged over the earlier rule (`{id: X, enabled: false}`, `{id: X, severity: LOW}`). The primary file is required. Later files are optional.
 
 The daemon passes two files (`daemon.rule_files()`):
 
 1. the main set — `daemon.rules: builtin` (default, `engine.BUILTIN_RULES` = `pynids/rules/default_rules.yaml`), a path, or `none`;
 2. `rules.yaml` in the data directory, for per-machine overrides. It is listed even when absent, so creating it later is picked up.
 
-`reload_rules()` compares the modification times of all rule files with those of the last load. If anything changed it:
-1. Calls `load_rule_files()` to parse and merge the YAML.
-2. Acquires the engine lock.
-3. Calls `SignatureDetector.update_rules(new_rules)`, which compiles the new set, replaces the old one and clears threshold tracking state.
+At startup the engine keeps valid rules and reports errors. Invalid overrides leave the base rule in place. The primary file must have a nonempty `rules` list. Within each file, IDs must be unique.
 
-No packets are ever evaluated against a partially loaded ruleset. The daemon calls it every 30 seconds and broadcasts a `rules` event on the SSE stream after a reload; `pynids live` does the same on `--reload-interval`.
+The daemon calls `reload_rules()` every 30 seconds. The engine checks file metadata, parses and validates the changes, then installs the merged rules under the packet lock. A successful reload clears threshold state and the daemon broadcasts a `rules` event. A rejected edit leaves all active rules, counters and thresholds intact. Inspect `problems` and `reload_rejected` in `/api/rules` for details. The engine retries on the next file change. The previous working copy lives in memory only.
 
 ### 7.4 What the engine adds to alerts
 
@@ -505,7 +505,7 @@ The flow itself is annotated as packets arrive (`app_proto`, `server_name` from 
 | Member | Returns |
 |---|---|
 | `stats` | See below |
-| `rules()` | `{"files", "rules": [{id, description, severity, mitre, tags, threshold, status, hits, last_hit}], "problems", "detectors"}`. `status` is `active`, `disabled` or `error` |
+| `rules()` | `{"files", "rules": [{id, description, severity, mitre, tags, threshold, status, hits, last_hit}], "problems", "reload_rejected", "detectors"}`. `status` is `active`, `disabled` or `error` |
 | `flows(limit, sort)` | Connection-table snapshot; `sort` is `recent`, `bytes`, `duration` or `packets` |
 | `flow_counts()` | Flows by protocol and state, plus `total` ever created |
 
@@ -517,7 +517,9 @@ The flow itself is annotated as packets arrive (`app_proto`, `server_name` from 
     "active_flows": int,
     "total_flows": int,
     "rules": int,            # compiled signature rules
-    "rule_problems": int,    # rules that failed to compile
+    "rule_problems": int,    # problems with the latest attempted load
+    "reload_rejected": bool,
+    "failures": {"totals": dict, "recent": list},
     "alert_stats": {
         "total_seen": int,
         "total_suppressed": int,
@@ -636,7 +638,7 @@ Per `(rule_id, tracking key)`, a `deque[float]` of match timestamps is maintaine
 
 #### The built-in ruleset
 
-`pynids/rules/default_rules.yaml` holds 55 rules in nine groups: `SIG-REC` (reconnaissance), `SIG-EXP` (exploitation), `SIG-EXE` (shells and download cradles on the wire), `SIG-CRED` (credentials in cleartext), `SIG-LAT` (remote access and exposed services), `SIG-C2` (command and control, tunnelling, mining, tool transfer), `SIG-EXF` (exfiltration), `SIG-IMP` (amplification) and `SIG-POL` (outdated protocols). Its tuning principles:
+`pynids/rules/default_rules.yaml` holds 77 rules in ten groups. The groups are `SIG-REC` (reconnaissance), `SIG-EXP` (exploitation), `SIG-EXE` (shells and download cradles on the wire), `SIG-CRED` (credentials in cleartext), `SIG-LAT` (remote access and exposed services), `SIG-C2` (command and control, tunnelling, mining, tool transfer), `SIG-EXF` (exfiltration), `SIG-IMP` (amplification) `SIG-POL` (outdated protocols) and `SIG-TLS` (certificate findings). The rules follow these principles.
 
 * **A port number alone is never an attack.** Port rules match the opening SYN only (one alert per connection, never on a reply whose ephemeral port happens to be 6667) and name the direction or scope that makes the connection reportable.
 * **No duplicates of the behavioural detectors.** SQL injection, XSS, path traversal and scanner user-agents are left to `HttpAttackDetector`.
@@ -918,7 +920,7 @@ Every detection result is an `Alert` dataclass with these fields:
 | Field | Type | Description |
 |---|---|---|
 | `alert_id` | `str` | UUID4, unique per alert instance |
-| `timestamp` | `float` | Unix epoch of alert creation |
+| `timestamp` | `float` | Unix time of the triggering packet or host event |
 | `alert_type` | `AlertType` | `SIGNATURE`, `ANOMALY`, `BEHAVIORAL`, `THREAT_INTEL`, `CORRELATION` |
 | `severity` | `Severity` | `LOW`, `MEDIUM`, `HIGH`, `CRITICAL` |
 | `message` | `str` | Human-readable description |
@@ -934,7 +936,7 @@ Every detection result is an `Alert` dataclass with these fields:
 
 `Severity` supports comparison operators (`>=`, `<=`, etc.) using an ordinal `numeric` property.
 
-`Alert.dedup_key` → `f"{rule_id or alert_type}|{src_ip}|{dst_ip}|{dst_port}"` — used for deduplication.
+`Alert.dedup_key` combines the detection ID, source and destination IPs, destination port and protocol. For threat intelligence matches it also includes the matched indicator.
 
 #### Plain-English guide — `alerts/guide.py`
 
@@ -948,7 +950,7 @@ Every detection result is an `Alert` dataclass with these fields:
 | `next_steps` | Concrete actions, e.g. "Run `sudo lsof -nP -iTCP:1337` when it happens" |
 | `details` | Readable evidence rows (`("Interval", "every 16 minutes")`, `("Listening app", "node")`) |
 
-The API attaches it as `about` to every alert (`/api/alerts`, `/api/alerts/<id>`, the live SSE stream), and the brief used by the widget carries `summary` and `verdict`. The dashboard drawer shows it above the connection details (raw evidence JSON is collapsed below), the event list shows the summary and verdict pill, the menu bar shows them with the full explanation on hover, and macOS notifications use the summary as the banner text and the verdict as the subtitle. It is local and instant; "Explain with Claude" remains the deeper, per-event analysis.
+The API attaches it as `about` to every alert (`/api/alerts`, `/api/alerts/<id>`, the live SSE stream), and the brief used by the widget carries `summary` and `verdict`. The dashboard drawer shows it above the connection details (full alert JSON is collapsed below), the event list shows the summary and verdict pill, the menu bar shows them with the full explanation on hover, and macOS notifications use the summary as the banner text and the verdict as the subtitle. It is local and instant; "Explain with Claude" remains the deeper, per-event analysis.
 
 ### 10.2 Alert Manager
 
@@ -963,24 +965,22 @@ Drop the alert if `alert.severity < min_severity`.
 `_SuppressionEntry` checks `(rule_id, src_cidr)` pairs. `rule_id = "*"` suppresses all alerts from that CIDR.
 
 #### Stage 3: Deduplication
-```python
-if dedup_key in self._dedup:
-    last_ts, count = self._dedup[dedup_key]
-    if (now - last_ts) < dedup_window:
-        self.total_deduplicated += 1
-        return False  # Suppress duplicate
-```
-Identical alerts (same rule, same src, same dst, same port) within `dedup_window` seconds (default 60 s) are collapsed. The `count` is tracked but the duplicate is not forwarded to outputs.
+Repeated keys within `dedup_window` seconds of the first alert (default 60 seconds) increment its in-memory duplicate count. A higher severity passes through immediately. Both deduplication and correlation use event time, including during PCAP replay.
 
-#### Stage 4: Dispatch
-Calls `output.emit(alert)` on every registered `BaseOutput`. Exceptions in one output do not affect others.
-
-#### Stage 5: Correlation
-After dispatch, the alert's `(src_ip, rule_id/alert_type)` is recorded in a sliding window. If `>= correlation_threshold` **distinct** rule signatures are seen from the same source in `correlation_window` seconds, a `CORRELATION` alert (severity CRITICAL) is generated and dispatched immediately. This is the system's multi-vector attack detection.
+#### Stage 4: Correlation
+A source that reaches `correlation_threshold` distinct qualifying detections within `correlation_window` seconds generates a CRITICAL correlation alert. The latest contributing event supplies its timestamp. Slightly out-of-order arrivals are inserted chronologically. Events older than the source's current window are omitted from correlation.
 
 Not every alert counts as a vector. Left out: `STEALTH-*` privacy telemetry, alerts below MEDIUM, hygiene findings (tag `policy`), and host baseline events (tags `host_risk`, `new_program`, `baseline`, `new_device`). Three of those in two minutes is an ordinary afternoon, not a coordinated attack.
 
-The correlation alert's evidence carries `chain` (the latest alert of each contributing detection, oldest first, with time, severity, technique and message) and `tactics` (the ATT&CK tactics they span, in order of appearance), which the dashboard renders as an attack chain. It deliberately has no `dst_ip`: auto-blocking acts on the source.
+The correlation alert's evidence carries `chain` (the latest alert of each contributing detection, oldest first, with time, severity, technique and message) and `tactics` (the ATT&CK tactics they span, in order of appearance), which the dashboard renders as an attack chain. Each new chain step also carries its alert ID for investigation. A correlation has no single destination and never authorizes a firewall action.
+
+The daemon evaluates automatic response after suppression and deduplication, before snapshots sent to SQLite, the live API and notifications. For threat intelligence and HIGH or CRITICAL alerts, `context.response` records the decision and reason. Status values are `skipped`, `failed`, `simulated`, `existing` and `blocked`. This is a historical decision. Check Protection for current blocks. Exact outbound C2, malware and botnet IP matches require full confidence and at least HIGH severity, with CRITICAL as the default. Older configurations listing correlation still require a direct IP match on a separate threat-intelligence event. Downloaded IP feeds expire for enforcement after 48 hours. A simulation never writes the live block ledger.
+
+The menu bar app registers a native Investigate action. An authenticated poll advertises availability for 12 seconds. The daemon falls back to its plain banner after eight seconds without acknowledgement. The action opens `#events/<uuid>` using the existing local sign-in flow. The evidence bundle includes up to 50 directly linked records, with unavailable and additional IDs listed separately. Fetching the bundle requires the usual API authentication and does not request external analysis.
+
+
+#### Stage 5: Dispatch
+The manager calls each registered output outside its lock. An exception in one output increments its failure counter and the remaining outputs still receive the alert.
 
 ### 10.3 Output Backends
 
@@ -990,7 +990,7 @@ All backends extend `BaseOutput` and must implement `emit(alert)`. They are regi
 |---|---|---|
 | `ConsoleOutput` | `outputs/console.py` | Rich-formatted, color-coded terminal output. Severity color map: CRITICAL=red bold, HIGH=red, MEDIUM=yellow, LOW=cyan. Optional evidence display. |
 | `JsonFileOutput` | `outputs/json_file.py` | Appends `alert.to_dict()` as a JSON line. Rotates at `max_bytes` with `backup_count` archives. |
-| `SQLiteOutput` | `outputs/sqlite_out.py` | Stores alerts in a `pynids_alerts` table. Provides a `query()` method for the `pynids query` CLI command. |
+| `SQLiteOutput` | `outputs/sqlite_out.py` | Stores alerts in the `alerts` table. Provides a `query()` method for the `pynids query` CLI command. |
 | `SyslogOutput` | `outputs/syslog_out.py` | Forwards alerts to a remote syslog server over UDP or TCP. RFC-5424 compatible. |
 | `XRayDashboard` | `outputs/xray_dashboard.py` | Multi-panel Rich Live terminal dashboard for stealth-class alerts. See § 10.4. |
 
@@ -1072,6 +1072,8 @@ The CLI's `pynids xray` command always wraps both calls in a `try/finally` so th
 ## 11. CLI — `cli.py`
 
 Built with [Click](https://click.palletsprojects.com/) and [Rich](https://github.com/Textualize/rich). Entry point: `pynids` (defined in `pyproject.toml`).
+
+All three capture commands load the packaged rules by default. Use `--rules FILE` for a replacement or `--rules none` for no signatures. The `pcap` command fails if the specified rules are invalid.
 
 ### `pynids live`
 ```
@@ -1456,6 +1458,8 @@ sniff_live(lo0) ─┴─► DetectionEngine.process_packet(meta)
 | `POST /api/explain/{id}` | token + Origin | Claude explanation (cached in `explanations` table) |
 | `GET /api/intel`, `POST /api/intel/update` | token (+ Origin) | Feed status / refresh and hot-reload |
 | `POST /api/notifications` | token + Origin | Pause / resume banners |
+| `POST /api/notifications/poll` | native token header + Origin check | Menu bar delivery and acknowledgement by alert ID |
+| `GET /api/alerts/<id>?bundle=1` | authenticated | Export the recorded alert, linked records and current blocks |
 
 ### 17.4 Files on disk
 
@@ -1505,7 +1509,7 @@ Packets say *what* happened; `pynids/host/` says *who* did it and whether to tru
 
 * **`ProcessRiskDetector`**: once per executable, on its first outbound packet to a public IP after its signature is known. The enricher adds `exe` and `signature` to every packet context.
 * **`BaselineDetector`** with `BaselineStore` (`baseline` table): silent for `baseline_learning_hours`; afterwards `HOST-NEW-PROGRAM` for unseen executables and `BASELINE-NEW-COUNTRY` for non-browser apps known longer than the learning window.
-* **`C2Correlator`**: an alert *output* that re-injects into `AlertManager.add`. Signals are kept per program (`untrusted_binary`, `new_program`) and per remote (`beacon`, `bare_ip`, `intel`, plus `c2_infra` from cached InternetDB tags). It fires `HOST-C2-LIKELY` when there are ≥ 2 distinct signals (not counting `bare_ip`), at least one network-side, once per (program, remote) per 6 h.
+* **`C2Correlator`** emits `HOST-C2-LIKELY` through `AlertManager.add` at most once per client, program and server per six hours. It requires two distinct kinds of evidence from periodic traffic, program risk and server reputation. Cached InternetDB tags and direct threat intelligence count as one reputation signal. A newly observed program and an unconfirmed DNS name supply context only. A DNS question, JA3 fingerprint or unanswered inbound probe cannot implicate the peer. The alert links to its supporting events by ID.
 
 ### 18.3 Allowlist (`alerts/allowlist.py`)
 
@@ -1540,11 +1544,21 @@ opens more parallel requests than socketserver's default of 5.
 | `StreamWindow` | `flow/stream.py` | Per TCP direction: follows sequence numbers, flags `tcp_retransmit`, and hands the engine the last `flow.stream_window_bytes` of plaintext before each in-order segment (`meta["stream_prefix"]`) |
 | Window matching | `detection/signature.py` | A rule with `contains` / `regex` on `payload_bytes` that misses the packet alone is retried on *previous bytes + packet*; it fires only if the match needs the new packet. Evidence carries `reassembled: true` |
 
-Limits: segments are followed in order — an out-of-order segment restarts the window rather than being buffered — and a pattern must fit in the window. Retransmitted bytes are no longer counted in flow byte totals.
+Before dissection, `flow/reassembly.py` groups fragments by interface, VLAN stack, endpoints, IP version, identifier and protocol. It rejects ambiguous overlaps, duplicate fragments contribute no new bytes and the completed datagram is decoded once. The raw recorder retains original frames. The bounds are 1,024 datagrams, 128 parts per datagram, 8 MiB of waiting fragment payload and 30 seconds in packet time.
+
+TCP reconstruction tracks 8,192 directions with a 16 MiB shared waiting payload budget, 128 queued ranges per direction and a 1 MiB lookahead. Consecutive bytes beyond a hole extend the last queued range. The `tcp_limits` counters distinguish range count, memory pressure and lookahead distance. An abandoned gap and an exceeded limit can refer to the same event. Reassembly handles sequence wrap, buffered overlaps, FIN with data and retransmissions. Ordered bytes are delivered incrementally to dissection. The signature window independently limits cross-segment pattern history. An observed SYN anchors sequence tracking. Without one, the first data segment is the starting point. Conflicting queued bytes or exceeded bounds discard the affected state and increment diagnostics. Retransmitted bytes are excluded from flow byte totals.
+
+`status.reassembly` reports completed datagrams, TCP gaps filled, retransmits and waiting bytes. The authenticated summary also carries `feed_health` with unavailable sources, stale caches and failed attempts. Per-feed details are available at `/api/intel`. The daemon uses twice the configured refresh interval for freshness, with a 12-hour fallback when automatic refresh is disabled. Local CLI cache inspection uses 12 hours.
+
+The [validation report](benchmarks/README.md) covers live capture, load, labeled IoT-23 traffic, crash and disk-full tests, generated cases and Wireshark samples.
 
 ### 19.2 Beaconing
 
-Series are keyed on the DNS-verified host name when there is one (rotating addresses of one name add up), otherwise on the address. Gaps beyond 3× the median interval are set aside (sleep, missed beats), and check-ins up to `behavioral.beacon_max_interval` apart are followed.
+Repeated connections are grouped by capture interface, VLAN stack, client, program when known, transport, destination service and verified DNS name or address. Gaps beyond 3× the median interval can be set aside. The maximum gap is `behavioral.beacon_max_interval`.
+
+`HeartbeatDetector` also follows up to 8,192 persistent TCP connections. The default `behavioral.heartbeat_min_pairs` is 8, clamped to 6–32 when enabled. Zero disables it. It looks for paired exchanges of 2–256 bytes within three seconds, at least 15 seconds apart over at least three minutes. Every gap must be within 12% of the median period, which cannot exceed 300 seconds. Per-direction sizes may vary by two bytes or 20% of the median, whichever is larger. Any change of owner or stream starts fresh. Missing opening packets reduce priority to LOW. Loss, irregular polling, coalesced segments, long idle periods and missing process attribution can interrupt a series.
+
+The authenticated `GET /api/detections` response includes `callbacks`. Each row links to the highest-priority alert for a program, client, server, port and protocol and counts payload bytes observed after the first alert. Retransmitted and empty packets add nothing. Rows are session-local and capped at the 256 most recently alerted combinations. The dashboard and `pynids callbacks --json` read the same data.
 
 ### 19.3 Local network — `detection/lan.py`
 

@@ -73,7 +73,7 @@ class Alert:
         context:         Enrichment added by the engine — owning app/process,
                          remote hostname, country, ASN (see :mod:`pynids.enrich`).
         alert_id:        UUID4 unique identifier generated at creation time.
-        timestamp:       Unix epoch float when the alert was raised.
+        timestamp:       Unix time of the triggering packet, or creation time for host events.
     """
 
     alert_type: AlertType
@@ -135,4 +135,13 @@ class Alert:
     @property
     def dedup_key(self) -> str:
         """Key used for alert deduplication within a time window."""
-        return f"{self.detection_id}|{self.src_ip}|{self.dst_ip}|{self.dst_port}"
+        key = f"{self.detection_id}|{self.src_ip}|{self.dst_ip}|{self.dst_port}|{self.protocol}"
+        # Distinct listed domains can share a DNS resolver or a hosting IP.
+        if self.alert_type == AlertType.THREAT_INTEL:
+            key += "|" + str(self.evidence.get("matched_indicator") or "")
+            if "dns_answer" in self.tags:
+                key += "|" + str(self.evidence.get("query_name")) + "|" + str(self.evidence.get("resolved_ip"))
+        if (self.alert_type == AlertType.THREAT_INTEL or "beaconing" in self.tags
+                or (self.rule_id or "").startswith("HOST-")):
+            key += "|" + str(self.context.get("exe") or self.context.get("app") or "")
+        return key

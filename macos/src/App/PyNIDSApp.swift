@@ -7,7 +7,7 @@ import WidgetKit
 @main
 struct PyNIDSApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
-    @StateObject private var monitor = Monitor()
+    @StateObject private var monitor = Monitor.shared
 
     var body: some Scene {
         MenuBarExtra {
@@ -20,9 +20,20 @@ struct PyNIDSApp: App {
 }
 
 /// Handles `pynids://` links from the desktop widget.
+@MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
+    func applicationWillFinishLaunching(_ notification: Notification) {
+        AlertNotifications.shared.register()
+    }
+
     func application(_ application: NSApplication, open urls: [URL]) {
         for url in urls where url.scheme == "pynids" {
+            if url.host == "restart" {
+                if url.absoluteString == "pynids://restart" {
+                    Monitor.shared.restartFromWidget()
+                }
+                return
+            }
             let anchor = url.host.map { "#\($0)" } ?? ""
             NSWorkspace.shared.open(PyNIDSClient.dashboardLink(anchor))
         }
@@ -33,6 +44,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
 @MainActor
 final class Monitor: ObservableObject {
+    static let shared = Monitor()
     @Published var summary: Summary?
     @Published var snapshot: WidgetSnapshot?
     @Published var alerts: [AlertItem] = []
@@ -53,6 +65,7 @@ final class Monitor: ObservableObject {
     private var lastWidgetReload = Date.distantPast
 
     init() {
+        WidgetCenter.shared.reloadAllTimelines()
         refresh()
         timer = Timer.scheduledTimer(withTimeInterval: 3, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.refresh() }
@@ -64,6 +77,9 @@ final class Monitor: ObservableObject {
     var threats: Int { (snapshot?.recentHigh ?? 0) + (attention?.host?.flaggedPrograms ?? 0) }
     var host: HostSummary? { attention?.host }
     var needsRoot: Bool { summary?.status.state == "needs-root" }
+    var degraded: Bool { needsRoot || summary?.status.warnings?.isEmpty == false }
+    var statusTitle: String { degraded ? "Monitoring degraded" : level.title }
+    var statusSymbol: String { degraded && level == .ok ? "exclamationmark.triangle" : level.symbol }
     var paused: Bool { summary?.status.paused ?? false }
     var daemonInstalled: Bool { FileManager.default.fileExists(atPath: Daemon.plist) }
     var update: UpdateBrief? { summary?.status.update }
@@ -75,6 +91,9 @@ final class Monitor: ObservableObject {
         Task {
             do {
                 let s = try await PyNIDSClient.get("/api/summary", as: Summary.self)
+                if s.status.notifications == true && s.status.paused != true {
+                    Task { await AlertNotifications.shared.poll() }
+                }
                 let a = try await PyNIDSClient.get("/api/alerts?limit=8&min_severity=MEDIUM", as: [AlertItem].self)
                 snapshot = try? await PyNIDSClient.widgetSnapshot()
                 if wantAttention {
@@ -137,21 +156,82 @@ final class Monitor: ObservableObject {
     private static let failedTreeKey = "rebuildFailedTree"
     static var buildLog: String { NSHomeDirectory() + "/Library/Logs/PyNIDS-app-build.log" }
 
+    // Pin the script to the checkout recorded when this bundle was built.
+    // Neither a custom URL nor a response from localhost can supply a path.
+    private var checkout: String? {
+        guard let root = Bundle.main.object(forInfoDictionaryKey: "PyNIDSCheckout") as? String,
+              root.hasPrefix("/"), FileManager.default.isExecutableFile(atPath: root + "/macos/build.sh")
+        else { return nil }
+        return root
+    }
+
+    func restartFromWidget() {
+        guard !busy, !rebuilding, !updating, update?.busy != true else { return }
+        // Other apps can open custom URLs too. Require a local user gesture
+        // before rebuilding or closing the running app.
+        let dialog = NSAlert()
+        dialog.messageText = "Restart PyNIDS?"
+        dialog.informativeText = checkout == nil
+            ? "The checkout is unavailable. Reopen the installed app?"
+            : "Rebuild the menu bar app and widget from the current local checkout and reopen them."
+        let sensor = NSButton(checkboxWithTitle: "Also reload the detection engine", target: nil, action: nil)
+        if daemonInstalled {
+            sensor.state = .off
+            sensor.sizeToFit()
+            dialog.accessoryView = sensor
+            dialog.informativeText += "\n\nReloading the engine briefly interrupts capture and requires administrator approval."
+        }
+        dialog.addButton(withTitle: "Restart")
+        dialog.addButton(withTitle: "Cancel")
+        NSApp.activate(ignoringOtherApps: true)
+        guard dialog.runModal() == .alertFirstButtonReturn, !busy, !rebuilding, !updating, update?.busy != true else { return }
+        if sensor.state == .on {
+            runPrivileged("/bin/launchctl kill SIGHUP \(Daemon.target)") { [weak self] ok in
+                if ok { self?.restartLocalApp() }
+                else { self?.say("Engine reload cancelled or unavailable. The app stayed open.", for: 30) }
+            }
+        } else {
+            restartLocalApp()
+        }
+    }
+
+    private func restartLocalApp() {
+        if let root = checkout {
+            UserDefaults.standard.removeObject(forKey: Self.failedTreeKey)
+            rebuild(repo: root, tree: nil)
+        } else {
+            rebuilding = true
+            let config = NSWorkspace.OpenConfiguration()
+            config.createsNewApplicationInstance = true
+            NSWorkspace.shared.openApplication(at: Bundle.main.bundleURL, configuration: config) { app, error in
+                Task { @MainActor in
+                    if let app, app.processIdentifier != ProcessInfo.processInfo.processIdentifier {
+                        NSApp.terminate(nil)
+                    } else {
+                        self.rebuilding = false
+                        self.say(error?.localizedDescription ?? "Could not restart PyNIDS.")
+                    }
+                }
+            }
+        }
+    }
+
     /// After an in-app update changed macos/, rebuild and relaunch this app
     /// from the updated checkout.  build.sh quits this process and opens the
     /// new copy, so on success we never see the script finish.
     private func rebuildIfOutdated() async {
-        guard !rebuilding, let info = try? await PyNIDSClient.get("/api/update", as: UpdateInfo.self),
-              let repo = info.repo, let tree = info.appTree, let last = info.lastUpdate,
-              last.appChanged == true, let updatedAt = last.at else { return }
+        guard !rebuilding, let repo = checkout,
+              let info = try? await PyNIDSClient.get("/api/update", as: UpdateInfo.self),
+              !rebuilding, !updating, info.state == "idle", info.repo == repo,
+              let tree = info.appTree, !tree.isEmpty else { return }
         let bundle = Bundle.main.infoDictionary ?? [:]
         let myTree = bundle["PyNIDSSourceTree"] as? String ?? ""
-        let myVersion = bundle["CFBundleShortVersionString"] as? String ?? ""
-        // CFBundleVersion is minutes since the epoch (see build.sh).
-        let builtAt = (Double(bundle["CFBundleVersion"] as? String ?? "") ?? 0) * 60
-        let outdated = myTree != tree || (info.currentVersion.map { $0 != myVersion } ?? false)
-        guard outdated, updatedAt > builtAt,
+        guard myTree != tree,
               UserDefaults.standard.string(forKey: Self.failedTreeKey) != tree else { return }
+        rebuild(repo: repo, tree: tree)
+    }
+
+    private func rebuild(repo: String, tree: String?) {
         let script = repo + "/macos/build.sh"
         guard FileManager.default.isExecutableFile(atPath: script) else { return }
 
@@ -173,7 +253,7 @@ final class Monitor: ObservableObject {
             Task { @MainActor in
                 self.rebuilding = false
                 if !ok {
-                    UserDefaults.standard.set(tree, forKey: Self.failedTreeKey)
+                    if let tree { UserDefaults.standard.set(tree, forKey: Self.failedTreeKey) }
                     self.say("Couldn't rebuild the menu bar app — see \(Self.buildLog)", for: 30)
                 }
             }
@@ -193,10 +273,21 @@ final class Monitor: ObservableObject {
         }
     }
 
-    func block(_ ip: String, reason: String) {
+    func block(_ ip: String, alert: AlertItem) {
+        let dialog = NSAlert()
+        dialog.messageText = "Block \(ip) for one hour?"
+        dialog.informativeText = "This affects all apps and services using this address."
+        dialog.addButton(withTitle: "Block")
+        dialog.addButton(withTitle: "Cancel")
+        guard dialog.runModal() == .alertFirstButtonReturn else { return }
         Task {
-            _ = try? await PyNIDSClient.request(
-                "/api/blocks", method: "POST", body: ["ip": ip, "reason": reason, "ttl": 3600])
+            do {
+                let result = try await PyNIDSClient.request(
+                    "/api/blocks", method: "POST",
+                    body: ["ip": ip, "reason": alert.message, "alert_id": alert.alertId, "ttl": 3600])
+                let data = try JSONSerialization.jsonObject(with: result) as? [String: Any]
+                say(data?["simulated"] as? Bool == true ? "Simulated block of \(ip)" : "Blocked \(ip)")
+            } catch { say(error.localizedDescription) }
             refresh()
         }
     }
@@ -344,14 +435,14 @@ struct MenuBarLabel: View {
 
     var body: some View {
         let symbol = monitor.summary == nil ? "shield.slash"
-            : monitor.paused ? "pause.circle" : monitor.level.symbol
+            : monitor.paused ? "pause.circle" : monitor.statusSymbol
         HStack(spacing: 3) {
             Image(systemName: symbol)
             if monitor.threats > 0 && !monitor.paused {
                 Text("\(monitor.threats)").monospacedDigit()
             }
         }
-        .accessibilityLabel("PyNIDS: \(monitor.summary == nil ? "offline" : monitor.paused ? "stopped" : monitor.level.title)")
+        .accessibilityLabel("PyNIDS: \(monitor.summary == nil ? "offline" : monitor.paused ? "stopped" : monitor.statusTitle)")
     }
 }
 
@@ -369,6 +460,8 @@ struct MenuContent: View {
                     Notice(text: "Detection is stopped — no traffic is analysed and no alerts are shown.")
                 } else if monitor.needsRoot {
                     Notice(text: "Packet capture needs root. Run: sudo pynids daemon install")
+                } else if let warning = s.status.warnings?.first {
+                    Notice(text: warning)
                 }
                 stats(s)
                 attentionList
@@ -387,9 +480,10 @@ struct MenuContent: View {
     private var header: some View {
         HStack(spacing: 10) {
             Image(systemName: monitor.summary == nil ? "shield.slash"
-                  : monitor.paused ? "pause.circle" : monitor.level.symbol)
+                  : monitor.paused ? "pause.circle" : monitor.statusSymbol)
                 .font(.system(size: 26))
-                .foregroundStyle(monitor.summary == nil || monitor.paused ? Color.secondary : monitor.level.color)
+                .foregroundStyle(monitor.summary == nil || monitor.paused ? Color.secondary
+                                 : monitor.degraded && monitor.level == .ok ? Palette.warning : monitor.level.color)
             VStack(alignment: .leading, spacing: 1) {
                 Text("PyNIDS").font(.headline)
                 Text(subtitle).font(.caption).foregroundStyle(.secondary).lineLimit(1)
@@ -466,7 +560,7 @@ struct MenuContent: View {
         guard let s = monitor.summary else { return monitor.updating ? "Restarting…" : "Daemon offline" }
         if monitor.paused { return "Stopped · not detecting" }
         let ifaces = (s.status.interfaces ?? []).joined(separator: " + ")
-        return "\(monitor.level.title) · \(ifaces.isEmpty ? "—" : ifaces) · \(Format.bits(s.rates.bps))"
+        return "\(monitor.statusTitle) · \(ifaces.isEmpty ? "—" : ifaces) · \(Format.bits(s.rates.bps))"
     }
 
     private func stats(_ s: Summary) -> some View {
@@ -535,8 +629,8 @@ struct MenuContent: View {
             } else if let items = monitor.attention?.items, !items.isEmpty {
                 ForEach(items.prefix(4)) { item in
                     if item.action?.type == "alert", let a = monitor.alerts.first(where: { $0.alertId == item.action?.id }) {
-                        AlertRow(alert: a, onBlock: { ip in monitor.block(ip, reason: a.message) })
-                            .onTapGesture { monitor.openDashboard("#events") }
+                        AlertRow(alert: a, onBlock: { ip in monitor.block(ip, alert: a) })
+                            .onTapGesture { monitor.openDashboard("#events/" + a.alertId) }
                     } else {
                         AttentionRow(item: item)
                             .onTapGesture { monitor.openDashboard(item.anchor) }
@@ -545,11 +639,11 @@ struct MenuContent: View {
             } else if monitor.attention == nil && !monitor.alerts.isEmpty {
                 // Older daemon without /api/attention: fall back to recent alerts.
                 ForEach(monitor.alerts.prefix(4)) { a in
-                    AlertRow(alert: a, onBlock: { ip in monitor.block(ip, reason: a.message) })
-                        .onTapGesture { monitor.openDashboard("#events") }
+                    AlertRow(alert: a, onBlock: { ip in monitor.block(ip, alert: a) })
+                        .onTapGesture { monitor.openDashboard("#events/" + a.alertId) }
                 }
             } else {
-                Label("All clear — nothing needs a look right now.", systemImage: "checkmark.circle")
+                Label("No recent alerts need review.", systemImage: "list.bullet")
                     .font(.callout).foregroundStyle(.secondary)
             }
         }
@@ -702,8 +796,15 @@ struct AlertRow: View {
             .help(alert.about.map { "\($0.meaning)\n\nWhat to do: " + ($0.nextSteps ?? []).joined(separator: " ") }
                   ?? alert.message)
             Spacer(minLength: 0)
+            Button { Monitor.shared.openDashboard("#events/" + alert.alertId) } label: {
+                Image(systemName: "magnifyingglass")
+            }
+            .buttonStyle(.borderless)
+            .help("Investigate this alert")
+            .accessibilityLabel("Investigate this alert")
             if hovering, ["HIGH", "CRITICAL"].contains(alert.severity),
-               let ip = alert.context?.remoteIp ?? alert.dstIp {
+               !(alert.tags ?? []).contains("dns"), alert.dstPort != 53, alert.srcPort != 53,
+               let ip = alert.context?.remoteIp {
                 Button { onBlock(ip) } label: { Image(systemName: "hand.raised") }
                     .buttonStyle(.borderless)
                     .help("Block \(ip) for 1 hour")

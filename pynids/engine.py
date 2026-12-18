@@ -35,6 +35,7 @@ from .alerts.manager import AlertManager
 from .alerts.model import Alert, AlertType, Severity
 from .detection.anomaly import AnomalyDetector, PortScanDetector, BruteForceDetector
 from .detection.base import BaseDetector
+from .detection.heartbeat import HeartbeatDetector
 from .detection.behavioral import (
     DgaDetector,
     DnsTunnelingDetector,
@@ -42,7 +43,7 @@ from .detection.behavioral import (
     DataExfiltrationDetector,
     BeaconingDetector,
 )
-from .detection.signature import SignatureDetector, load_rules
+from .detection.signature import SignatureDetector, load_rules, validate_rules
 from .detection.stealth import (
     BeaconDetector,
     DohDetector,
@@ -54,6 +55,7 @@ from .detection.stealth import (
     WebSocketDetector,
 )
 from .flow.stream import StreamWindow
+from .flow.reassembly import IPFragments, TCPStreams
 from .flow.tracker import FlowTracker
 from .intel.threat_intel import ThreatIntel
 from .protocols.dissector import cert_matches_name, dissect
@@ -76,37 +78,54 @@ def load_rule_files(paths: Iterable[str]) -> List[Dict[str, Any]]:
     earlier one, so a small local file can retune or switch off
     (``enabled: false``) individual built-in rules.
     """
+    rules, problems = _read_rule_files(paths)
+    for problem in problems:
+        logger.warning("%s", problem)
+    return rules
+
+
+def _read_rule_files(paths: Iterable[str]) -> tuple:
+    """Keep good rules at startup. A bad override must never mask a good base rule."""
     merged: Dict[str, Dict[str, Any]] = {}
-    anonymous = 0
-    for path in paths:
-        if not Path(path).exists():
-            logger.debug("Rules file not present: %s", path)
-            continue
+    problems: List[str] = []
+    for index, path in enumerate(paths):
         try:
             rules = load_rules(path)
-        except Exception as exc:  # noqa: BLE001 — a broken file must not stop the others
-            logger.error("Could not load rules from %s: %s", path, exc)
+        except FileNotFoundError:
+            if index == 0:  # the daemon's trailing local overrides are optional
+                problems.append(f"{path}: primary rules file missing")
             continue
-        for rule in rules:
+        except Exception as exc:
+            problems.append(f"{path}: {exc}")
+            continue
+        if not rules and index == 0:
+            problems.append(f"{path}: empty primary rules list")
+        seen = set()
+        for number, rule in enumerate(rules, 1):
             if not isinstance(rule, dict):
+                problems.append(f"{path}: rule #{number} must be a mapping")
                 continue
-            rule_id = rule.get("id")
-            if rule_id is None:
-                anonymous += 1
-                rule_id = f"__anonymous_{anonymous}"
-            previous = merged.get(str(rule_id))
-            if previous is not None and "match" not in rule and "when" not in rule:
-                # A partial override: {id: X, enabled: false} or {id: X, severity: LOW}.
-                rule = {**previous, **rule}
-            merged[str(rule_id)] = rule
-    return list(merged.values())
+            key = str(rule.get("id"))
+            if key in seen:
+                problems.append(f"{path}: duplicate rule id {key}")
+                continue
+            seen.add(key)
+            if key in merged and "match" not in rule and "when" not in rule:
+                rule = {**merged[key], **rule}
+            errors = validate_rules([rule])
+            if errors:
+                problems.extend(f"{path}: {error}" for error in errors)
+                continue
+            merged[key] = rule
+    return list(merged.values()), problems
 
 
 def _mtimes(paths: Iterable[str]) -> tuple:
     out = []
     for path in paths:
         try:
-            out.append(Path(path).stat().st_mtime)
+            stat = Path(path).stat()
+            out.append((stat.st_ino, stat.st_mtime_ns, stat.st_ctime_ns, stat.st_size))
         except OSError:
             out.append(None)
     return tuple(out)
@@ -165,6 +184,9 @@ class DetectionEngine:
 
         # --- Alert manager ---
         self._alert_manager = alert_manager or AlertManager()
+        self.failures = self._alert_manager.failures
+        self._fragments = IPFragments(self.failures)
+        self._tcp = TCPStreams(self.failures, timeout=float(flow_cfg.get("idle_timeout", 300)))
 
         # --- Enrichment + per-packet observers ---
         self._enricher = enricher
@@ -172,10 +194,11 @@ class DetectionEngine:
 
         # --- Detectors (ordered: cheapest / most likely to fire first) ---
         self._detectors: list = []
+        self._reload_lock = threading.Lock()
+        self._rules_mtime = _mtimes(self._rule_paths)
+        self._rule_problems: List[str] = []
+        self._reload_rejected = False
         self._init_detectors(config)
-
-        # Hot-reload state
-        self._rules_mtime: tuple = _mtimes(self._rule_paths)
 
         # Detector state pruning, driven by packet time (works for replay too)
         self._last_prune: float = 0.0
@@ -201,6 +224,14 @@ class DetectionEngine:
 
         with self._lock:
             self._packets_processed += 1
+            if "fragment" in meta:
+                packet = self._fragments.feed(meta)
+                if packet is None:
+                    self._observe(meta, {}, {})
+                    return []
+                meta = packet
+            if meta.get("tcp_seq") is not None and meta.get("protocol") == "tcp":
+                meta = self._tcp.feed(meta.copy())
 
             # 1. Protocol dissection
             layer7 = dissect(meta)
@@ -211,6 +242,7 @@ class DetectionEngine:
                 try:
                     context = self._enricher.packet_context(meta, layer7)
                 except Exception as exc:
+                    self.failures.record("enrichment")
                     logger.debug("Enrichment failed: %s", exc)
 
             if context:
@@ -235,6 +267,7 @@ class DetectionEngine:
             try:
                 alerts.extend(self._run_threat_intel(meta, layer7, flow))
             except Exception as exc:
+                self.failures.record("threat intelligence")
                 logger.error("Threat-intel check raised: %s", exc)
 
             # 4. Run all detectors
@@ -243,6 +276,7 @@ class DetectionEngine:
                     for alert in detector.analyze(meta, layer7, flow):
                         alerts.append(alert)
                 except Exception as exc:
+                    self.failures.record(f"detector {detector.name}")
                     logger.error("Detector %s raised: %s", detector.name, exc)
 
             self._maybe_prune(meta.get("timestamp") or time.time())
@@ -250,6 +284,12 @@ class DetectionEngine:
             if alerts:
                 flow_info = _flow_context(flow) if flow is not None else None
                 for alert in alerts:
+                    if meta.get("timestamp") is not None:
+                        alert.timestamp = float(meta["timestamp"])
+                    if meta.get("ip_fragments"):
+                        alert.evidence["ip_fragments"] = meta["ip_fragments"]
+                    if meta.get("tcp_reassembled"):
+                        alert.evidence["reassembled"] = True
                     if context:
                         alert.context = {**context, **alert.context}
                     # Flow facts travel with the alert: how much was exchanged,
@@ -260,11 +300,7 @@ class DetectionEngine:
                         if "flow" not in alert.context:
                             alert.context = {**alert.context, "flow": flow_info}
 
-            for observer in self._observers:
-                try:
-                    observer(meta, layer7, context)
-                except Exception as exc:
-                    logger.debug("Packet observer failed: %s", exc)
+            self._observe(meta, layer7, context)
 
         # 5. Feed through alert manager (dedup / suppress / correlate)
         for alert in alerts:
@@ -272,46 +308,46 @@ class DetectionEngine:
 
         return alerts
 
+    def _observe(self, meta, layer7, context):
+        for observer in self._observers:
+            try:
+                observer(meta, layer7, context)
+            except Exception as exc:
+                self.failures.record("packet observer")
+                logger.debug("Packet observer failed: %s", exc)
+
     def reload_rules(self) -> bool:
         """
-        Hot-reload signature rules from disk.
-
-        Returns True if rules were actually reloaded, False if the file
-        has not changed since the last load.
+        Apply changed files as one unit. A rejected edit leaves the active
+        detector, including thresholds and hit counts, untouched.
         """
-        if not self._rule_paths:
-            return False
-        if not any(Path(p).exists() for p in self._rule_paths):
-            logger.debug("Rules file not found: %s", ", ".join(self._rule_paths))
-            return False
-        mtimes = _mtimes(self._rule_paths)
-        if mtimes == self._rules_mtime:
-            return False
-
-        new_rules = load_rule_files(self._rule_paths)
-        with self._lock:
-            for detector in self._detectors:
-                if isinstance(detector, SignatureDetector):
-                    detector.update_rules(new_rules)
-                    self._rules_mtime = mtimes
-                    logger.info(
-                        "Hot-reloaded %d signature rules from %s",
-                        len(new_rules),
-                        ", ".join(self._rule_paths),
-                    )
-                    return True
-        return False
+        with self._reload_lock:
+            mtimes = _mtimes(self._rule_paths)
+            if mtimes == self._rules_mtime:
+                return False
+            rules, problems = _read_rule_files(self._rule_paths)
+            if mtimes != _mtimes(self._rule_paths):
+                return False  # edited during the read, try again next tick
+            with self._lock:
+                self._rules_mtime = mtimes
+                self._rule_problems = problems
+                self._reload_rejected = bool(problems)
+                if problems:
+                    logger.error("Rule reload rejected, keeping previous rules: %s", problems[0])
+                    return False
+                self._signature.update_rules(rules)
+                return True
 
     def rules(self) -> Dict[str, Any]:
-        """The loaded signature rules with hit counts, plus every detector's name."""
-        out: Dict[str, Any] = {"files": list(self._rule_paths), "rules": [], "problems": [],
-                               "detectors": [d.name for d in self._detectors]}
-        for detector in self._detectors:
-            if isinstance(detector, SignatureDetector):
-                out["rules"] = detector.rule_stats()
-                out["problems"] = list(detector.problems)
-                break
-        return out
+        """Active rules and diagnostics for the latest attempted load."""
+        with self._lock:
+            return {
+                "files": list(self._rule_paths),
+                "rules": self._signature.rule_stats(),
+                "problems": list(self._rule_problems),
+                "reload_rejected": self._reload_rejected,
+                "detectors": [d.name for d in self._detectors],
+            }
 
     def flows(self, limit: int = 200, sort: str = "recent") -> List[Dict[str, Any]]:
         """Snapshot of the connection table (most recent first by default)."""
@@ -331,7 +367,18 @@ class DetectionEngine:
             "active_flows": self._flow_tracker.active_count,
             "total_flows": self._flow_tracker.total_flows,
             "rules": sum(len(d._compiled) for d in self._detectors if isinstance(d, SignatureDetector)),
-            "rule_problems": sum(len(d.problems) for d in self._detectors if isinstance(d, SignatureDetector)),
+            "rule_problems": len(self._rule_problems),
+            "reload_rejected": self._reload_rejected,
+            "failures": self.failures.snapshot(),
+            "kernel": self.failures.kernel_stats(),
+            "reassembly": {
+                "ip_completed": self._fragments.completed,
+                "ip_buffered_bytes": self._fragments.buffered,
+                "tcp_reordered": self._tcp.reordered,
+                "tcp_retransmits": self._tcp.retransmits,
+                "tcp_buffered_bytes": self._tcp.buffered,
+                "tcp_limits": self._tcp.limits.copy(),
+            },
             "alert_stats": self._alert_manager.stats,
         }
 
@@ -350,13 +397,14 @@ class DetectionEngine:
         with self._lock:
             self._intel = intel
             for detector in self._detectors:
-                if isinstance(detector, TrackerDetector) and tracker_domains:
-                    merged = dict(tracker_domains)
-                    merged.update(detector.domains)
-                    detector.domains = merged
+                if isinstance(detector, TrackerDetector) and tracker_domains is not None:
+                    detector.domains = TrackerDetector(extra_domains=tracker_domains).domains
                 elif isinstance(detector, DohDetector):
-                    detector.hosts |= set(doh_hosts or ())
-                    detector.ips |= set(doh_ips or ())
+                    refreshed = DohDetector(hosts=doh_hosts, ips=doh_ips)
+                    if doh_hosts is not None:
+                        detector.hosts = refreshed.hosts
+                    if doh_ips is not None:
+                        detector.ips = refreshed.ips
 
     @property
     def enricher(self) -> Optional["Enricher"]:
@@ -386,6 +434,8 @@ class DetectionEngine:
         if now - self._last_prune < 60.0:
             return
         self._last_prune = now
+        self._fragments.prune(now)
+        self._tcp.prune(now)
         for detector in self._detectors:
             try:
                 detector.prune(now)
@@ -396,8 +446,11 @@ class DetectionEngine:
         """Instantiate and register all configured detectors."""
 
         # Signature detector
-        rules = load_rule_files(self._rule_paths) if self._rule_paths else []
-        self._detectors.append(SignatureDetector(rules))
+        rules, self._rule_problems = _read_rule_files(self._rule_paths)
+        for problem in self._rule_problems:
+            logger.warning("%s", problem)
+        self._signature = SignatureDetector(rules, failures=self.failures)
+        self._detectors.append(self._signature)
         if self._rule_paths:
             logger.info("Loaded %d signature rules from %s", len(rules), ", ".join(self._rule_paths))
 
@@ -436,6 +489,9 @@ class DetectionEngine:
 
         # Behavioral detectors
         beh_cfg = config.get("behavioral", {})
+        pairs = int(beh_cfg.get("heartbeat_min_pairs", 8))
+        if pairs > 0:
+            self._detectors.append(HeartbeatDetector(min_pairs=pairs))
         self._detectors.append(
             DnsTunnelingDetector(
                 entropy_threshold=float(beh_cfg.get("dns_entropy_threshold", 3.5)),
@@ -519,6 +575,104 @@ class DetectionEngine:
 
         logger.info("Initialised %d detectors", len(self._detectors))
 
+    def _dns_intel(self, meta: dict, dns: dict) -> List[Alert]:
+        alerts: List[Alert] = []
+        src_ip, dst_ip = meta.get("src_ip"), meta.get("dst_ip")
+        # Check DNS query names
+        dns_name = dns.get("query_name")
+        if dns_name:
+            entry = self._intel.check_domain(dns_name)
+            if entry:
+                alerts.append(
+                    Alert(
+                        alert_type=AlertType.THREAT_INTEL,
+                        severity=Severity(entry.severity),
+                        message=(
+                            f"DNS query for known malicious domain '{dns_name}' "
+                            f"({entry.category}): {entry.description}"
+                        ),
+                        src_ip=src_ip,
+                        dst_ip=dst_ip,
+                        src_port=meta.get("src_port"),
+                        dst_port=meta.get("dst_port"),
+                        protocol=meta.get("protocol"),
+                        mitre_technique="T1071.004",
+                        tags=["threat_intel", "dns", entry.category],
+                        confidence=1.0,
+                        evidence={
+                            "query_name": dns_name,
+                            "matched_indicator": entry.indicator,
+                            "category": entry.category,
+                        },
+                    )
+                )
+
+        # Check where the name leads: a harmless-looking name that is an alias
+        # (CNAME) for a listed host ends up at the same server.
+        if dns.get("is_response") and dns.get("answers"):
+            answers = dns["answers"][:16]
+            aliases = {r["name"].lower().rstrip("."): r["data"].lower().rstrip(".")
+                       for r in answers if r.get("type") == "CNAME" and r.get("name") and r.get("data")}
+            target = str(dns_name or "").lower().rstrip(".")
+            chain = [target]
+            while target in aliases and aliases[target] not in chain:
+                target = aliases[target]
+                chain.append(target)
+                entry = self._intel.check_domain(target)
+                if entry:
+                    alerts.append(
+                        Alert(
+                            alert_type=AlertType.THREAT_INTEL,
+                            severity=Severity(entry.severity),
+                            message=(
+                                f"'{dns_name}' is an alias for known malicious host '{target}' "
+                                f"({entry.category}): {entry.description}"
+                            ),
+                            src_ip=dst_ip,          # the client that asked
+                            dst_ip=src_ip,
+                            src_port=meta.get("dst_port"),
+                            dst_port=meta.get("src_port"),
+                            protocol=meta.get("protocol"),
+                            mitre_technique="T1071.004",
+                            tags=["threat_intel", "dns", "cname", entry.category],
+                            confidence=1.0,
+                            evidence={
+                                "query_name": dns_name,
+                                "cname_target": target,
+                                "matched_indicator": entry.indicator,
+                                "category": entry.category,
+                            },
+                        )
+                    )
+
+            # A listed address returned by DNS is an observation, not a connection.
+            # Only consider addresses reachable from the question via this answer.
+            seen = set()
+            for answer in answers:
+                address = answer.get("data")
+                owner = (answer.get("name") or "").lower().rstrip(".")
+                if (not dns_name or dns.get("rcode", 0) != 0 or owner not in chain
+                        or answer.get("type") not in ("A", "AAAA") or not address or address in seen):
+                    continue
+                seen.add(address)
+                entry = self._intel.check_ip(address)
+                if entry and Severity(entry.severity) >= Severity.HIGH:
+                    alerts.append(Alert(
+                        alert_type=AlertType.THREAT_INTEL, severity=Severity.MEDIUM,
+                        rule_id="INTEL-DNS-ANSWER", confidence=0.8,
+                        message=f"DNS returned listed address {address} for {dns_name}",
+                        src_ip=src_ip, dst_ip=dst_ip,
+                        src_port=meta.get("src_port"), dst_port=meta.get("dst_port"),
+                        protocol=meta.get("protocol"), mitre_technique="T1071.004",
+                        tags=["threat_intel", "dns", "dns_answer", entry.category],
+                        evidence={**_ip_evidence(entry), "query_name": dns_name,
+                                  "resolved_ip": address, "resolver_ip": src_ip,
+                                  "answer_type": answer["type"], "ttl": answer.get("ttl"),
+                                  "alias_chain": chain[:chain.index(owner) + 1],
+                                  "listed_severity": entry.severity},
+                    ))
+        return alerts
+
     def _run_threat_intel(
         self, meta: Dict[str, Any], layer7: Dict[str, Any], flow: Any = None
     ) -> List[Alert]:
@@ -550,6 +704,7 @@ class DetectionEngine:
                         ),
                         src_ip=src_ip,
                         dst_ip=meta.get("dst_ip"),
+                        src_port=meta.get("src_port"),
                         dst_port=meta.get("dst_port"),
                         protocol=meta.get("protocol"),
                         rule_id="INTEL-INBOUND-PROBE",
@@ -557,8 +712,8 @@ class DetectionEngine:
                         tags=["threat_intel", "inbound_probe", entry.category],
                         confidence=0.9,
                         evidence={
-                            "matched_indicator": entry.indicator,
-                            "category": entry.category,
+                            **_ip_evidence(entry),
+                            "matched_endpoint": "source",
                             "listed_severity": entry.severity,
                             "answered": False,
                         },
@@ -575,15 +730,13 @@ class DetectionEngine:
                         ),
                         src_ip=src_ip,
                         dst_ip=meta.get("dst_ip"),
+                        src_port=meta.get("src_port"),
                         dst_port=meta.get("dst_port"),
                         protocol=meta.get("protocol"),
                         mitre_technique="T1071",
                         tags=["threat_intel", entry.category],
                         confidence=1.0,
-                        evidence={
-                            "matched_indicator": entry.indicator,
-                            "category": entry.category,
-                        },
+                        evidence={**_ip_evidence(entry), "matched_endpoint": "source"},
                     )
                 )
 
@@ -602,84 +755,22 @@ class DetectionEngine:
                         ),
                         src_ip=src_ip,
                         dst_ip=dst_ip,
+                        src_port=meta.get("src_port"),
                         dst_port=meta.get("dst_port"),
                         protocol=meta.get("protocol"),
                         mitre_technique="T1071",
                         tags=["threat_intel", entry.category],
                         confidence=1.0,
-                        evidence={
-                            "matched_indicator": entry.indicator,
-                            "category": entry.category,
-                        },
+                        evidence={**_ip_evidence(entry), "matched_endpoint": "destination"},
                     )
                 )
 
-        # Check DNS query names
-        dns_name = layer7.get("dns", {}).get("query_name")
-        if dns_name:
-            entry = self._intel.check_domain(dns_name)
-            if entry:
-                alerts.append(
-                    Alert(
-                        alert_type=AlertType.THREAT_INTEL,
-                        severity=Severity(entry.severity),
-                        message=(
-                            f"DNS query for known malicious domain '{dns_name}' "
-                            f"({entry.category}): {entry.description}"
-                        ),
-                        src_ip=src_ip,
-                        dst_ip=dst_ip,
-                        dst_port=meta.get("dst_port"),
-                        protocol=meta.get("protocol"),
-                        mitre_technique="T1071.004",
-                        tags=["threat_intel", "dns", entry.category],
-                        confidence=1.0,
-                        evidence={
-                            "query_name": dns_name,
-                            "matched_indicator": entry.indicator,
-                            "category": entry.category,
-                        },
-                    )
-                )
-
-        # Check where the name leads: a harmless-looking name that is an alias
-        # (CNAME) for a listed host ends up at the same server.
-        dns = layer7.get("dns") or {}
-        if dns.get("is_response") and dns.get("answers"):
-            seen = {str(dns_name or "").lower().rstrip(".")}
-            for answer in dns["answers"][:16]:
-                if answer.get("type") != "CNAME":
-                    continue
-                target = str(answer.get("data") or "").lower().rstrip(".")
-                if not target or target in seen:
-                    continue
-                seen.add(target)
-                entry = self._intel.check_domain(target)
-                if entry:
-                    alerts.append(
-                        Alert(
-                            alert_type=AlertType.THREAT_INTEL,
-                            severity=Severity(entry.severity),
-                            message=(
-                                f"'{dns_name}' is an alias for known malicious host '{target}' "
-                                f"({entry.category}): {entry.description}"
-                            ),
-                            src_ip=dst_ip,          # the client that asked
-                            dst_ip=src_ip,
-                            dst_port=meta.get("src_port"),
-                            protocol=meta.get("protocol"),
-                            mitre_technique="T1071.004",
-                            tags=["threat_intel", "dns", "cname", entry.category],
-                            confidence=1.0,
-                            evidence={
-                                "query_name": dns_name,
-                                "cname_target": target,
-                                "matched_indicator": entry.indicator,
-                                "category": entry.category,
-                            },
-                        )
-                    )
-                    break
+        dns_name = None
+        if layer7.get("dns"):
+            dns_name = layer7["dns"].get("query_name")
+            alerts.extend(self._dns_intel(meta, layer7["dns"]))
+            for message in layer7.get("additional_dns", ()):
+                alerts.extend(self._dns_intel(meta, message))
 
         # Check TLS fingerprints: the client's JA3 and the server's certificate
         tls = layer7.get("tls") or {}
@@ -696,6 +787,7 @@ class DetectionEngine:
                     ),
                     src_ip=src_ip,
                     dst_ip=dst_ip,
+                    src_port=meta.get("src_port"),
                     dst_port=meta.get("dst_port"),
                     protocol=meta.get("protocol"),
                     mitre_technique="T1573",
@@ -723,6 +815,7 @@ class DetectionEngine:
                     ),
                     src_ip=dst_ip,          # the client talking to that server
                     dst_ip=src_ip,
+                    src_port=meta.get("dst_port"),
                     dst_port=meta.get("src_port"),
                     protocol=meta.get("protocol"),
                     mitre_technique="T1573.002",
@@ -753,6 +846,7 @@ class DetectionEngine:
                         ),
                         src_ip=src_ip,
                         dst_ip=dst_ip,
+                        src_port=meta.get("src_port"),
                         dst_port=meta.get("dst_port"),
                         protocol=meta.get("protocol"),
                         mitre_technique="T1071.001",
@@ -786,6 +880,7 @@ class DetectionEngine:
                         ),
                         src_ip=src_ip,
                         dst_ip=dst_ip,
+                        src_port=meta.get("src_port"),
                         dst_port=meta.get("dst_port"),
                         protocol=meta.get("protocol"),
                         mitre_technique="T1071.001",
@@ -855,6 +950,12 @@ def _annotate_tls(flow: Any, tls: Dict[str, Any]) -> None:
     facts = {k: v for k, v in facts.items() if v is not None}
     if facts:
         flow.tls = {**(flow.tls or {}), **facts}
+
+
+def _ip_evidence(entry) -> Dict[str, Any]:
+    return {"matched_indicator": entry.indicator, "category": entry.category,
+            "feed": entry.source, "feed_fetched": entry.fetched,
+            "description": entry.description}
 
 
 def _flow_context(flow: Any) -> Dict[str, Any]:

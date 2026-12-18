@@ -52,6 +52,8 @@ class ThreatEntry:
     severity: str
     description: str
     indicator: str  # The CIDR, domain, URL or fingerprint that matched
+    source: str = "local"
+    fetched: Optional[float] = None
 
 
 class ThreatIntel:
@@ -201,7 +203,8 @@ class ThreatIntel:
     # ------------------------------------------------------------------
 
     def add_network(
-        self, cidr: str, category: str, severity: str, description: str
+        self, cidr: str, category: str, severity: str, description: str,
+        *, source: str = "local", fetched: Optional[float] = None,
     ) -> bool:
         """Index one IP or CIDR.  Returns False if *cidr* is invalid."""
         try:
@@ -215,9 +218,12 @@ class ThreatIntel:
         key = int(network.network_address)
         if key not in bucket:
             self._ip_count += 1
+        elif _SEVERITIES.index(bucket[key].severity) > _SEVERITIES.index(severity):
+            # A later low-priority list must not downgrade an exact C2 match.
+            return True
         bucket[key] = ThreatEntry(
             category=category, severity=severity,
-            description=description, indicator=str(network),
+            description=description, indicator=str(network), source=source, fetched=fetched,
         )
         return True
 

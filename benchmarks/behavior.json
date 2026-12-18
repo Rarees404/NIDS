@@ -1,0 +1,384 @@
+{
+  "scores": {
+    "tp": 2919,
+    "tn": 14284,
+    "fp": 65,
+    "fn": 178120,
+    "precision": 0.978217,
+    "recall": 0.016124,
+    "false_positive_rate": 0.00453
+  },
+  "malicious_scenarios": 5,
+  "scenarios_with_true_positives": 5,
+  "cases": [
+    {
+      "scenario": 3,
+      "pcap_sha256": "c674dc0c8d584fa66e6f00c60df973c5fbacad551c850a76d75ec9952641d00b",
+      "labels_sha256": "9851009bbca03e15089fa1a356dd4b5eee4a98161a51703626058a0b507f50d0",
+      "packets": 496959,
+      "matched_packets": 483034,
+      "unmatched_alert_packets": 0,
+      "excluded_non_tcp_udp_flows": 1207,
+      "scores": {
+        "tp": 1266,
+        "tn": 3280,
+        "fp": 49,
+        "fn": 150301,
+        "precision": 0.962738,
+        "recall": 0.008353,
+        "false_positive_rate": 0.014719
+      },
+      "categories": {
+        "PartOfAHorizontalPortScan": {
+          "scored": 145597,
+          "flagged": 1103
+        },
+        "Benign": {
+          "scored": 3329,
+          "flagged": 49
+        },
+        "C&C": {
+          "scored": 8,
+          "flagged": 6
+        },
+        "Attack": {
+          "scored": 5962,
+          "flagged": 157
+        }
+      },
+      "detections": {
+        "detector:beaconing": 88,
+        "SIG-C2-001": 11,
+        "detector:host_sweep": 1144,
+        "BEHAVIOR-TCP-HEARTBEAT": 3,
+        "detector:brute_force": 78
+      },
+      "detections_by_label": {
+        "PartOfAHorizontalPortScan": {
+          "detector:beaconing": 1,
+          "detector:host_sweep": 1102
+        },
+        "C&C": {
+          "SIG-C2-001": 11,
+          "BEHAVIOR-TCP-HEARTBEAT": 3
+        },
+        "Benign": {
+          "detector:host_sweep": 40,
+          "detector:beaconing": 3,
+          "detector:brute_force": 6
+        },
+        "Attack": {
+          "detector:beaconing": 84,
+          "detector:brute_force": 72,
+          "detector:host_sweep": 2
+        }
+      },
+      "heartbeat_delays": [
+        {
+          "category": "C&C",
+          "severity": "MEDIUM",
+          "seconds": 2563.12
+        },
+        {
+          "category": "C&C",
+          "severity": "MEDIUM",
+          "seconds": 1717.06
+        },
+        {
+          "category": "C&C",
+          "severity": "MEDIUM",
+          "seconds": 1914.46
+        }
+      ],
+      "failures": {}
+    },
+    {
+      "scenario": 4,
+      "pcap_sha256": "3fb775c0391b6ad313a3f7845e634a277b07c3f6377346c2486ba63e1c22e90c",
+      "labels_sha256": "aebe40ea0e03b120265a5c7bc140dd9b0d3fe2fce65559e84776b7dd5360e71e",
+      "packets": 21664,
+      "matched_packets": 16781,
+      "unmatched_alert_packets": 0,
+      "excluded_non_tcp_udp_flows": 0,
+      "scores": {
+        "tp": 0,
+        "tn": 450,
+        "fp": 2,
+        "fn": 0,
+        "precision": 0.0,
+        "recall": null,
+        "false_positive_rate": 0.004425
+      },
+      "categories": {
+        "Benign": {
+          "scored": 452,
+          "flagged": 2
+        }
+      },
+      "detections": {
+        "detector:beaconing": 2
+      },
+      "detections_by_label": {
+        "Benign": {
+          "detector:beaconing": 2
+        }
+      },
+      "heartbeat_delays": [
+        {
+          "category": "Benign",
+          "severity": "LOW",
+          "seconds": 930.09
+        }
+      ],
+      "failures": {}
+    },
+    {
+      "scenario": 8,
+      "pcap_sha256": "80dcc2602519479ddcde889fa902fee19a76696630811452f8df38888af894f2",
+      "labels_sha256": "4877ca8f0f01902fbd18d28b7d06cb3d0be082355b7f2c8862c9deef1782eb8a",
+      "packets": 23623,
+      "matched_packets": 16677,
+      "unmatched_alert_packets": 0,
+      "excluded_non_tcp_udp_flows": 0,
+      "scores": {
+        "tp": 2,
+        "tn": 2181,
+        "fp": 0,
+        "fn": 8220,
+        "precision": 1.0,
+        "recall": 0.000243,
+        "false_positive_rate": 0.0
+      },
+      "categories": {
+        "Benign": {
+          "scored": 2181,
+          "flagged": 0
+        },
+        "C&C": {
+          "scored": 8222,
+          "flagged": 2
+        }
+      },
+      "detections": {
+        "detector:beaconing": 2
+      },
+      "detections_by_label": {
+        "C&C": {
+          "detector:beaconing": 2
+        }
+      },
+      "heartbeat_delays": [],
+      "failures": {}
+    },
+    {
+      "scenario": 20,
+      "pcap_sha256": "4d0a00c33a4bf11228158baddd47c38f702731ea8d75ef1201061fc8bbd878b9",
+      "labels_sha256": "ef48ad72f65efd13d517223e61e4d877ba53a082ddb8159324b18d3f310d0711",
+      "packets": 50156,
+      "matched_packets": 41206,
+      "unmatched_alert_packets": 0,
+      "excluded_non_tcp_udp_flows": 0,
+      "scores": {
+        "tp": 2,
+        "tn": 3193,
+        "fp": 0,
+        "fn": 14,
+        "precision": 1.0,
+        "recall": 0.125,
+        "false_positive_rate": 0.0
+      },
+      "categories": {
+        "Benign": {
+          "scored": 3193,
+          "flagged": 0
+        },
+        "C&C-Torii": {
+          "scored": 16,
+          "flagged": 2
+        }
+      },
+      "detections": {
+        "BEHAVIOR-TCP-HEARTBEAT": 2
+      },
+      "detections_by_label": {
+        "C&C-Torii": {
+          "BEHAVIOR-TCP-HEARTBEAT": 2
+        }
+      },
+      "heartbeat_delays": [
+        {
+          "category": "C&C-Torii",
+          "severity": "MEDIUM",
+          "seconds": 800.27
+        },
+        {
+          "category": "C&C-Torii",
+          "severity": "MEDIUM",
+          "seconds": 794.78
+        }
+      ],
+      "failures": {}
+    },
+    {
+      "scenario": 21,
+      "pcap_sha256": "40b6928cedcda03fe5ded8a9994ec007a6d784028f37cbc00bbe3a26a7893023",
+      "labels_sha256": "b63db259aead078f50fc150aa97ace4d1f69576e1245334962759d978ce437eb",
+      "packets": 50277,
+      "matched_packets": 41062,
+      "unmatched_alert_packets": 0,
+      "excluded_non_tcp_udp_flows": 1,
+      "scores": {
+        "tp": 3,
+        "tn": 3271,
+        "fp": 0,
+        "fn": 11,
+        "precision": 1.0,
+        "recall": 0.214286,
+        "false_positive_rate": 0.0
+      },
+      "categories": {
+        "Benign": {
+          "scored": 3271,
+          "flagged": 0
+        },
+        "C&C-Torii": {
+          "scored": 14,
+          "flagged": 3
+        }
+      },
+      "detections": {
+        "BEHAVIOR-TCP-HEARTBEAT": 3
+      },
+      "detections_by_label": {
+        "C&C-Torii": {
+          "BEHAVIOR-TCP-HEARTBEAT": 3
+        }
+      },
+      "heartbeat_delays": [
+        {
+          "category": "C&C-Torii",
+          "severity": "MEDIUM",
+          "seconds": 797.5
+        },
+        {
+          "category": "C&C-Torii",
+          "severity": "MEDIUM",
+          "seconds": 812.81
+        },
+        {
+          "category": "C&C-Torii",
+          "severity": "MEDIUM",
+          "seconds": 795.79
+        }
+      ],
+      "failures": {}
+    },
+    {
+      "scenario": 34,
+      "pcap_sha256": "92ec7e2f6658ee4b007d0b816986c46cc0338bc5e2bec6ceaaca566c695e4699",
+      "labels_sha256": "d69e49b2aae8c1bd33286936531658202dec47d989f0439bad3f8be180467a6e",
+      "packets": 233865,
+      "matched_packets": 156794,
+      "unmatched_alert_packets": 2,
+      "excluded_non_tcp_udp_flows": 0,
+      "scores": {
+        "tp": 1646,
+        "tn": 1909,
+        "fp": 14,
+        "fn": 19574,
+        "precision": 0.991566,
+        "recall": 0.077568,
+        "false_positive_rate": 0.00728
+      },
+      "categories": {
+        "Benign": {
+          "scored": 1923,
+          "flagged": 14
+        },
+        "C&C": {
+          "scored": 6706,
+          "flagged": 1642
+        },
+        "PartOfAHorizontalPortScan": {
+          "scored": 121,
+          "flagged": 2,
+          "unmatched": 1
+        },
+        "DDoS": {
+          "scored": 14393,
+          "flagged": 2,
+          "unmatched": 1
+        }
+      },
+      "detections": {
+        "SIG-C2-012": 12,
+        "SIG-C2-001": 1647,
+        "BEHAVIOR-TCP-HEARTBEAT": 8,
+        "detector:beaconing": 1,
+        "detector:volumetric": 6
+      },
+      "detections_by_label": {
+        "Benign": {
+          "SIG-C2-012": 12,
+          "detector:volumetric": 2
+        },
+        "C&C": {
+          "SIG-C2-001": 1647,
+          "BEHAVIOR-TCP-HEARTBEAT": 8,
+          "detector:beaconing": 1
+        },
+        "PartOfAHorizontalPortScan": {
+          "detector:volumetric": 2
+        },
+        "DDoS": {
+          "detector:volumetric": 2
+        }
+      },
+      "heartbeat_delays": [
+        {
+          "category": "C&C",
+          "severity": "MEDIUM",
+          "seconds": 932.46
+        },
+        {
+          "category": "C&C",
+          "severity": "MEDIUM",
+          "seconds": 736.63
+        },
+        {
+          "category": "C&C",
+          "severity": "MEDIUM",
+          "seconds": 6871.14
+        },
+        {
+          "category": "C&C",
+          "severity": "MEDIUM",
+          "seconds": 723.86
+        },
+        {
+          "category": "C&C",
+          "severity": "MEDIUM",
+          "seconds": 720.86
+        },
+        {
+          "category": "C&C",
+          "severity": "MEDIUM",
+          "seconds": 1949.23
+        },
+        {
+          "category": "C&C",
+          "severity": "MEDIUM",
+          "seconds": 2944.56
+        },
+        {
+          "category": "C&C",
+          "severity": "MEDIUM",
+          "seconds": 722.16
+        }
+      ],
+      "failures": {
+        "TCP gaps abandoned": 1
+      }
+    }
+  ]
+}

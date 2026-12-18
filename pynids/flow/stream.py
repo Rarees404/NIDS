@@ -7,17 +7,16 @@ every in-order data segment this tracker hands back the bytes that came
 just before it on the same direction of the same connection; the signature
 engine then also evaluates its payload rules on ``previous + current``.
 
-It is deliberately small: it follows sequence numbers, keeps the last
-``tail_bytes`` of plaintext per direction, and flags retransmissions.  It
-does not buffer out-of-order segments — a hole simply restarts the window.
-Encrypted streams (TLS records, SSH) keep no bytes at all.
+TCPStreams orders the bytes before this step. This window keeps only the
+last ``tail_bytes`` of plaintext for payload predicates. Encrypted streams
+(TLS records, SSH) keep no signature history.
 """
 from __future__ import annotations
 
 from collections import OrderedDict
 from typing import Any, Dict, Optional, Tuple
 
-_Key = Tuple[Any, Any, Any, Any]
+_Key = Tuple[Any, Any, Any, Any, Any]
 _SEQ_MASK = 0xFFFFFFFF
 
 
@@ -50,16 +49,19 @@ class StreamWindow:
         if seq is None or meta.get("protocol") != "tcp":
             return None
         flags = meta.get("tcp_flags") or 0
-        key = (meta.get("src_ip"), meta.get("src_port"), meta.get("dst_ip"), meta.get("dst_port"))
+        key = (meta.get("stream_id"), meta.get("src_ip"), meta.get("src_port"),
+               meta.get("dst_ip"), meta.get("dst_port"))
         payload: bytes = meta.get("payload_bytes") or b""
 
         if flags & 0x02:  # SYN: a new stream starts one past the initial sequence number
             self._streams.pop(key, None)
-            self._store(key, [(seq + 1 + len(payload)) & _SEQ_MASK, b"", False])
+            self._store(key, [(seq + 1 + len(payload)) & _SEQ_MASK,
+                              b"" if opaque else payload[-self.tail_bytes:], opaque])
             return None
-        if flags & 0x05:  # FIN / RST: this direction is finished
-            self._streams.pop(key, None)
-            return None
+        if flags & 0x05:
+            old = self._streams.pop(key, None)
+            return (old[1] or None) if (old and old[0] == seq and payload and
+                                        not old[2] and not opaque and flags & 1) else None
         if not payload:
             return None
 

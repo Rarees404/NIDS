@@ -90,8 +90,8 @@ enum PyNIDSClient {
     }
 
     static func get<T: Decodable>(_ path: String, as type: T.Type, method: String = "GET",
-                                  authenticated: Bool = true, timeout: TimeInterval? = nil) async throws -> T {
-        try decoder.decode(T.self, from: try await request(path, method: method,
+                                  body: [String: Any]? = nil, authenticated: Bool = true, timeout: TimeInterval? = nil) async throws -> T {
+        try decoder.decode(T.self, from: try await request(path, method: method, body: body,
                                                            authenticated: authenticated, timeout: timeout))
     }
 

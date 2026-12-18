@@ -27,6 +27,7 @@ import subprocess
 import sys
 import threading
 import time
+from collections import deque
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -64,7 +65,7 @@ DAEMON_DEFAULTS: Dict[str, Any] = {
     "daemon": {
         "interface": "auto",
         "loopback": True,
-        "loopback_interface": "lo0",
+        "loopback_interface": "lo" if sys.platform.startswith("linux") else "lo0",
         "bpf": "",
         "api_host": DEFAULT_API_HOST,
         "api_port": DEFAULT_API_PORT,
@@ -89,7 +90,7 @@ DAEMON_DEFAULTS: Dict[str, Any] = {
         "auto_block": False,
         "dry_run": False,
         "min_severity": "CRITICAL",
-        "alert_types": ["threat_intel", "correlation"],
+        "alert_types": ["threat_intel"],
         "ttl": 3600,
         "never_block": [],
     },
@@ -150,6 +151,15 @@ class DaemonOptions:
 
 def default_interface() -> Optional[str]:
     """Interface carrying the default route (en0 on most Macs)."""
+    if sys.platform.startswith("linux"):
+        try:
+            rows = (line.split() for line in Path("/proc/net/route").read_text().splitlines()[1:])
+            routes = [(int(r[6]), r[0]) for r in rows if len(r) >= 8 and r[1] == "00000000"
+                      and r[7] == "00000000" and int(r[3], 16) & 1]
+            if routes:
+                return min(routes)[1]
+        except (OSError, ValueError):
+            pass
     for family in ("-inet", "-inet6"):
         try:
             out = subprocess.run(
@@ -289,7 +299,9 @@ class Daemon:
         self.started = time.time()
         self.root = is_root()
         self.state = "starting"
-        self.capture_errors: List[str] = []
+        self.capture_errors = deque(maxlen=5)
+        self._capture_states: Dict[str, str] = {}
+        self._capture_threads: List[threading.Thread] = []
         self.interfaces: List[str] = []
         self.recorder: Any = None
         self._restart_requested = False
@@ -327,8 +339,25 @@ class Daemon:
         )
         self.allowlist = Allowlist(data_dir() / "allowlist.json")
         self.alerts.add_filter(self.allowlist)
+        # Record the decision before any output snapshots the alert.
+        from ..response.pf import AutoBlockPolicy, PfBlocker
+        rcfg = self.cfg["response"]
+        self.blocker = None
+        if sys.platform == "darwin" and (self.root or rcfg.get("dry_run")):
+            self.blocker = PfBlocker(
+                never_block=rcfg.get("never_block", []), dry_run=bool(rcfg.get("dry_run")),
+            )
+        self.alerts.register_output(AutoBlockPolicy(
+            self.blocker,
+            enabled=rcfg.get("auto_block") is True,
+            min_severity=Severity(str(rcfg.get("min_severity", "CRITICAL")).upper()),
+            alert_types=rcfg.get("alert_types", ["threat_intel"]),
+            ttl=float(rcfg.get("ttl", 3600)),
+            on_block=lambda entry, alert: self.live.broadcast("block", entry.__dict__),
+        ))
         self.alerts.register_output(self.live)
-        self.store = SQLiteOutput(path=str(db_path()), batch_size=100, flush_interval=2.0)
+        self.store = SQLiteOutput(path=str(db_path()), batch_size=100, flush_interval=2.0,
+                                  failures=self.alerts.failures, busy_timeout_ms=100)
         self.alerts.register_output(self.store)
         from ..alerts.incidents import IncidentTracker
         self.incidents = IncidentTracker(
@@ -354,22 +383,6 @@ class Daemon:
             self.alerts.register_output(self.notifier)
             if notifications_off_flag_path().exists():
                 self.notifier.enabled = False
-
-        rcfg = self.cfg["response"]
-        self.blocker = None
-        if sys.platform == "darwin" and (self.root or rcfg.get("dry_run")):
-            from ..response.pf import AutoBlockPolicy, PfBlocker
-            self.blocker = PfBlocker(
-                never_block=rcfg.get("never_block", []), dry_run=bool(rcfg.get("dry_run")),
-            )
-            if rcfg.get("auto_block"):
-                self.alerts.register_output(AutoBlockPolicy(
-                    self.blocker,
-                    min_severity=Severity(str(rcfg.get("min_severity", "CRITICAL")).upper()),
-                    alert_types=rcfg.get("alert_types", ["threat_intel", "correlation"]),
-                    ttl=float(rcfg.get("ttl", 3600)),
-                    on_block=lambda entry, alert: self.live.broadcast("block", entry.__dict__),
-                ))
 
         # --- Engine ---
         self.engine = DetectionEngine(
@@ -449,7 +462,7 @@ class Daemon:
             notifier=self.notifier,
             explain=explain,
             update_feeds=self.refresh_feeds,
-            feed_status=lambda: feeds_mod.feed_status(intel_dir()),
+            feed_status=self.feed_status,
             set_detection=self.set_detection,
             inspector=self.inspector,
             allowlist=self.allowlist,
@@ -467,15 +480,55 @@ class Daemon:
 
     # ------------------------------------------------------------------
 
+    def feed_status(self):
+        refresh = float(self.cfg["daemon"].get("feed_refresh_hours", 6))
+        return feeds_mod.feed_status(intel_dir(), stale_after=2 * (refresh or 6) * 3600)
+
     def status(self) -> Dict[str, Any]:
         stats = self.engine.stats
         from ..ai import explain as ai_explain
+        with self._capture_lock:
+            interfaces = list(self.interfaces)
+            capture = dict(self._capture_states)
+            errors = list(self.capture_errors)
+            state = self.state
+        warnings = []
+        feeds = self.feed_status()
+        missing = [r["name"] for r in feeds if r["state"] in ("missing", "invalid")]
+        stale = [r["name"] for r in feeds if r["state"] == "stale"]
+        failed = [r["name"] for r in feeds if r["refresh_failed"]]
+        oldest = max((r["age_seconds"] or 0 for r in feeds), default=0)
+        if not self.options.no_capture and (missing or stale or failed):
+            warnings.append(f"Threat feeds — {len(missing)} unavailable, {len(stale)} stale, "
+                            f"{len(failed)} failed refreshes. Check Protection.")
+        if state == "running":
+            for iface, phase in capture.items():
+                if phase != "listening":
+                    warnings.append(f"Capture on {iface} is {phase}.")
+                elif stats["kernel"].get(iface, {}).get("backend") == "unavailable":
+                    warnings.append(f"Kernel loss counters unavailable on {iface}.")
+        if stats["reload_rejected"]:
+            warnings.append("Rule reload rejected. Previous rules remain active. Check Detections.")
+        elif stats["rule_problems"]:
+            warnings.append("Some signature rules failed to load. Check Detections.")
+        if self.store.retrying:
+            warnings.append("Alert database write failed. Retrying buffered alerts.")
+        failures = stats["failures"]
+        if failures["recent"]:
+            warnings.append("Last 60 seconds — " + ", ".join(
+                f"{stage} ({failures['recent_counts'][stage]})" for stage in failures["recent"]))
         return {
-            "state": self.state,
+            "state": state,
             "version": __version__,
             "root": self.root,
-            "interfaces": self.interfaces,
-            "capture_errors": self.capture_errors[-5:],
+            "interfaces": interfaces,
+            "capture_errors": errors,
+            "capture_states": capture,
+            "warnings": warnings,
+            "failure_counts": failures["totals"],
+            "recent_failure_counts": failures["recent_counts"],
+            "kernel": stats["kernel"],
+            "reassembly": stats["reassembly"],
             "uptime": round(time.time() - self.started),
             "packets": stats["packets_processed"],
             "active_flows": stats["active_flows"],
@@ -487,10 +540,14 @@ class Daemon:
             "hostnames_learned": len(self.enricher.hostnames),
             "paused": self.paused,
             "notifications": bool(self.notifier and self.notifier.enabled),
-            "auto_block": bool(self.cfg["response"].get("auto_block")),
+            "notification_severity": self.cfg["notifications"].get("min_severity", "HIGH"),
+            "auto_block": self.cfg["response"].get("auto_block") is True and self.blocker is not None,
+            "dry_run": bool(self.cfg["response"].get("dry_run")),
             "blocking_available": self.blocker is not None,
             "ai": ai_explain.is_available() and bool(ai_explain.load_api_key()),
-            "feeds_age_hours": _hours(feeds_mod.oldest_fetch_age(intel_dir())),
+            "feeds_age_hours": _hours(oldest) if not missing else None,
+            "feed_health": {"unavailable": missing, "stale": stale, "refresh_failed": failed,
+                            "total": len(feeds)},
             "recording": str(self.recorder.current) if self.recorder else None,
             "data_dir": str(data_dir()),
             "signatures": bool(self.signatures and self.signatures.available),
@@ -565,21 +622,46 @@ class Daemon:
 
     def _capture(self, iface: str, record: bool, stop: threading.Event) -> None:
         raw_cb = self.recorder.write if (record and self.recorder) else None
+
+        def ready() -> None:
+            with self._capture_lock:
+                if not stop.is_set():
+                    self._capture_states[iface] = "listening"
+
+        def inspect(meta: dict) -> None:
+            # One failed inspection must not tear down the socket and abandon
+            # the entire queue while the daemon waits to reconnect.
+            try:
+                self.engine.process_packet(meta)
+            except Exception:
+                self.engine.failures.record("packet inspection")
+                logger.exception("Packet inspection failed on %s", iface)
+
         while not stop.is_set():
             try:
                 sniff_live(
                     iface=iface,
-                    engine_callback=self.engine.process_packet,
+                    engine_callback=inspect,
                     bpf_filter=self.cfg["daemon"].get("bpf") or None,
                     raw_callback=raw_cb,
                     stop_event=stop,
+                    on_ready=ready,
+                    failures=self.engine.failures,
                 )
+                if not stop.is_set():
+                    raise OSError("capture ended unexpectedly")
             except Exception as exc:  # noqa: BLE001
-                msg = f"{time.strftime('%H:%M:%S')} capture on {iface} failed: {exc}"
+                with self._capture_lock:
+                    if stop.is_set():
+                        return
+                    msg = f"{time.strftime('%H:%M:%S')} capture on {iface} failed: {exc}"
+                    self.capture_errors.append(msg)
+                    denied = isinstance(exc, PermissionError) or "permission" in str(exc).lower()
+                    self._capture_states[iface] = "denied" if denied else "retrying"
+                    if denied:
+                        self.state = "needs-root"
                 logger.error(msg)
-                self.capture_errors.append(msg)
-                if "Permission" in str(exc) or "permission" in str(exc):
-                    self.state = "needs-root"
+                if denied:
                     return
                 stop.wait(5)
 
@@ -662,14 +744,17 @@ class Daemon:
         self.capture_stop = threading.Event()
         stop = self.capture_stop
         self.interfaces = [iface]
-        threading.Thread(target=self._capture, args=(iface, True, stop),
-                         name=f"capture-{iface}", daemon=True).start()
         lo = dcfg.get("loopback_interface", "lo0")
         if dcfg.get("loopback", True) and lo != iface:
             self.interfaces.append(lo)
-            threading.Thread(target=self._capture, args=(lo, False, stop),
-                             name=f"capture-{lo}", daemon=True).start()
+        self._capture_states = {name: "starting" for name in self.interfaces}
         self.state = "running"
+        self._capture_threads = [t for t in self._capture_threads if t.is_alive()]
+        for name in self.interfaces:
+            thread = threading.Thread(target=self._capture, args=(name, name == iface, stop),
+                                      name=f"capture-{name}", daemon=True)
+            thread.start()
+            self._capture_threads.append(thread)
 
     def _restart_capture(self) -> None:
         """Stop the capture threads and start them on the current default interface."""
@@ -689,6 +774,7 @@ class Daemon:
                 flag.write_text(f"{time.time()}\n", encoding="utf-8")
                 self.capture_stop.set()
                 self.interfaces = []
+                self._capture_states.clear()
                 # Idle everything that only exists to feed detection.
                 if self.processes:
                     self.processes.pause()
@@ -731,7 +817,8 @@ class Daemon:
             except Exception as exc:  # noqa: BLE001
                 logger.error("Could not re-apply blocklist: %s", exc)
 
-        if feeds_mod.oldest_fetch_age(intel_dir()) == float("inf"):
+        refresh_s = float(dcfg.get("feed_refresh_hours", 6)) * 3600
+        if refresh_s > 0 and not self.paused and feeds_mod.oldest_fetch_age(intel_dir()) > refresh_s:
             threading.Thread(target=self.refresh_feeds, name="feeds", daemon=True).start()
 
         threading.Thread(target=self._periodic, name="periodic", daemon=True).start()
@@ -758,13 +845,9 @@ class Daemon:
         else:
             self.state = "idle"
 
-        def _terminate(signum, frame):  # noqa: ARG001
-            self.capture_stop.set()
-            self.stop_event.set()
-
-        signal.signal(signal.SIGTERM, _terminate)
-        signal.signal(signal.SIGINT, _terminate)
-        signal.signal(signal.SIGHUP, _terminate)
+        signal.signal(signal.SIGTERM, self._terminate)
+        signal.signal(signal.SIGINT, self._terminate)
+        signal.signal(signal.SIGHUP, self._terminate)
 
         while not self.stop_event.wait(1.0):
             pass
@@ -773,16 +856,29 @@ class Daemon:
         # change, update); a clean stop exits 0.
         return 75 if self._restart_requested else 0
 
+    def _terminate(self, signum, frame) -> None:
+        # A widget reload keeps the block ledger and starts a fresh interpreter.
+        if signum == signal.SIGHUP:
+            self._restart_requested = True
+        self.capture_stop.set()
+        self.stop_event.set()
+
     def shutdown(self) -> None:
         self.state = "stopping"
         logger.info("Shutting down")
+        self.stop_event.set()
+        self.capture_stop.set()
         self.live.close_streams()
         try:
             self.server.shutdown()
             self.server.server_close()
         except Exception:  # noqa: BLE001
             pass
-        self.capture_stop.set()
+        # Let any in-flight alert dispatch finish before closing its outputs.
+        for thread in self._capture_threads:
+            thread.join(timeout=3)
+            if thread.is_alive():
+                logger.warning("Capture thread %s still busy during shutdown", thread.name)
         self.updater.stop()
         if self.processes:
             self.processes.stop()

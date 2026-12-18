@@ -138,6 +138,10 @@ def main():
     title = f"{threats}" if threats else ""
     if st.get("state") == "needs-root":
         sf, color, label = "shield.slash", "#898781,#898781", "Capture needs root"
+    elif st.get("paused"):
+        sf, color, label = "pause.circle", "#898781,#898781", "Detection paused"
+    elif st.get("warnings") and level == "ok":
+        sf, color, label = "exclamationmark.triangle", "#bd7500,#ffbe39", "Monitoring degraded"
     print(f"{title} | sfimage={sf} sfcolor={color}")
     print("---")
     print(f"PyNIDS — {label} | sfimage={sf} sfcolor={color}")

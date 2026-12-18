@@ -20,7 +20,6 @@ import logging
 import sqlite3
 import threading
 import time
-from collections import defaultdict
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Optional, Set, Tuple
 
@@ -306,13 +305,12 @@ class BaselineDetector(BaseDetector):
 
 _SIGNAL_LABELS = {
     "beacon": "regular automated check-ins",
-    "bare_ip": "talks to a bare IP that was never looked up in DNS",
-    "intel": "the server is on a threat-intelligence blocklist",
+    "bare_ip": "no DNS name was confirmed for the check-ins",
+    "intel": "the connection matched a threat-intelligence indicator",
     "untrusted_binary": "the program is unsigned or runs from a suspicious location",
     "new_program": "the program had never used the network before",
     "c2_infra": "the server is tagged as C2 / malware infrastructure by Shodan",
 }
-_NETWORK_SIGNALS = frozenset({"beacon", "intel", "c2_infra"})
 
 
 class C2Correlator(BaseOutput):
@@ -333,11 +331,12 @@ class C2Correlator(BaseOutput):
         self._emit = emit
         self._infra = infra_tags
         self.window = window
-        self._by_app: Dict[str, Dict[str, float]] = defaultdict(dict)
-        self._by_remote: Dict[str, Dict[str, float]] = defaultdict(dict)
-        # app -> {(remote, port): last seen}; insertion order is oldest-first
-        self._pairs: Dict[str, Dict[Tuple[str, str], float]] = defaultdict(dict)
-        self._fired: Dict[Tuple[str, str], float] = {}
+        # Scope observations to the initiating host and executable. Programs
+        # sharing a hosting IP must never inherit each other's check-ins.
+        self._by_app: Dict[tuple, Dict[str, tuple]] = {}
+        self._by_remote: Dict[tuple, Dict[str, tuple]] = {}
+        self._pairs: Dict[tuple, Dict[str, float]] = {}
+        self._fired: Dict[tuple, float] = {}
         self._last_evict = 0.0
         self._lock = threading.Lock()
         self._busy = threading.local()
@@ -353,7 +352,7 @@ class C2Correlator(BaseOutput):
         horizon = now - self.window
         for table in (self._by_app, self._by_remote):
             for key in list(table):
-                live = {s: ts for s, ts in table[key].items() if ts >= horizon}
+                live = {s: obs for s, obs in table[key].items() if obs[0] >= horizon}
                 if live:
                     table[key] = live
                 else:
@@ -381,88 +380,113 @@ class C2Correlator(BaseOutput):
         app = ctx.get("exe") or ctx.get("app")
         remote = ctx.get("remote_ip") or (alert.dst_ip if ctx.get("direction") != "inbound" else alert.src_ip)
         tags = set(alert.tags or ())
-        now = alert.timestamp or time.time()
+        now = alert.timestamp
+        client = alert.src_ip if remote != alert.src_ip else alert.dst_ip
+        owner = (client, app)
         signals_app, signals_remote = [], []
-        if "beaconing" in tags:
+        if "beaconing" in tags and alert.severity >= Severity.MEDIUM:
             signals_remote.append("beacon")
             if not (alert.evidence or {}).get("hostname_known", True):
                 signals_remote.append("bare_ip")
-        if alert.alert_type == AlertType.THREAT_INTEL:
-            signals_remote.append("intel")
+        # A domain in a DNS question implicates neither the resolver nor
+        # other programs using it. JA3 alone identifies a shared library.
+        if (alert.alert_type == AlertType.THREAT_INTEL and alert.severity >= Severity.MEDIUM
+                and not tags & {"dns", "inbound_probe", "ja3"} and not alert.evidence.get("query_name")):
+            # A background reputation lookup can concern a file hash or
+            # a name in a DNS query. Only an exact address identifies this peer.
+            peer_match = ("reputation" not in tags or
+                          (alert.evidence.get("indicator_type") in {"ipv4", "ipv6"}
+                           and alert.evidence.get("indicator") == remote))
+            if peer_match and (ctx.get("flow") or {}).get("initiator") != remote:
+                signals_remote.append("intel")
         if alert.rule_id == "HOST-PROCESS-RISK" and alert.severity >= Severity.MEDIUM:
             signals_app.append("untrusted_binary")
         if alert.rule_id == "HOST-NEW-PROGRAM":
             signals_app.append("new_program")
-        if not (signals_app or signals_remote):
+        if not remote or not (signals_app or signals_remote):
             return
+        port = alert.src_port if remote == alert.src_ip else alert.dst_port
+        observation = (now, alert.alert_id, alert.detection_id, port, alert.protocol)
         with self._lock:
             self._evict(now)
-            if app:
-                signals = self._by_app.pop(app, {})
-                signals.update({s: now for s in signals_app})
-                self._touch(self._by_app, app, signals, self.MAX_KEYS)
-            if remote:
-                signals = self._by_remote.pop(remote, {})
-                signals.update({s: now for s in signals_remote})
-                self._touch(self._by_remote, remote, signals, self.MAX_KEYS)
-            if app and remote:
-                pairs = self._pairs.pop(app, {})
-                self._touch(pairs, (remote, str(alert.dst_port or "")), now, self.MAX_PAIRS_PER_APP)
-                self._touch(self._pairs, app, pairs, self.MAX_KEYS)
-            if app:
-                # A program-level signal can complete any of its servers; a
-                # server-level one only the pairs with that server.
-                candidates = [(app, r, p) for r, p in self._pairs.get(app, {})
-                              if signals_app or r == remote]
-            else:
-                candidates = [(None, remote, str(alert.dst_port or ""))] if remote else []
-        for cand_app, cand_remote, port in candidates:
-            self._evaluate(cand_app, cand_remote, port, alert, now)
+            if app and signals_app:
+                signals = self._by_app.get(owner, {})
+                signals.update({s: observation for s in signals_app})
+                self._touch(self._by_app, owner, signals, self.MAX_KEYS)
+            if signals_remote:
+                key = (owner, remote)
+                signals = self._by_remote.get(key, {})
+                signals.update({s: observation for s in signals_remote})
+                self._touch(self._by_remote, key, signals, self.MAX_KEYS)
+                if app:
+                    pairs = self._pairs.get(owner, {})
+                    self._touch(pairs, remote, now, self.MAX_PAIRS_PER_APP)
+                    self._touch(self._pairs, owner, pairs, self.MAX_KEYS)
+            candidates = {remote}
+            if app and signals_app:
+                candidates.update(self._pairs.get(owner, {}))
+        for server in candidates:
+            self._evaluate(owner, server, alert, now)
 
-    def _signals(self, app: Optional[str], remote: str, now: float) -> Set[str]:
-        out: Set[str] = set()
-        for source in (self._by_app.get(app or "", {}), self._by_remote.get(remote, {})):
-            out |= {s for s, ts in source.items() if now - ts <= self.window}
+    def _evaluate(self, owner: tuple, remote: str, trigger: Alert, now: float) -> None:
+        client, app = owner
+        key = (owner, remote)
+        with self._lock:
+            if key in self._fired and now - self._fired[key] < self.window:
+                return
+            observed = {s: obs for table in (self._by_app.get(owner, {}), self._by_remote.get(key, {}))
+                        for s, obs in table.items() if 0 <= now - obs[0] <= self.window}
+        signals = set(observed)
+        if not signals & {"untrusted_binary", "beacon"}:
+            return
         if self._infra:
             try:
                 infra = {t.lower() for t in self._infra(remote) or []}
             except Exception:  # noqa: BLE001
                 infra = set()
             if infra & {"c2", "malware", "botnet"}:
-                out.add("c2_infra")
-        return out
-
-    def _evaluate(self, app: Optional[str], remote: str, port: str, trigger: Alert, now: float) -> None:
+                signals.add("c2_infra")
+        # New software and a missing DNS name are context, not independent
+        # evidence of compromise. A timer alone must never trigger a block.
+        # Two sources of server reputation are still one kind of evidence.
+        independent = len(signals & {"beacon", "untrusted_binary"}) + bool(signals & {"intel", "c2_infra"})
+        if independent < 2:
+            return
         with self._lock:
-            signals = self._signals(app, remote, now)
-            if len(signals - {"bare_ip"}) < 2 or not signals & _NETWORK_SIGNALS:
-                return
-            key = (app or "", remote)
-            if now - self._fired.get(key, 0) < self.window:
+            if key in self._fired and now - self._fired[key] < self.window:
                 return
             self._touch(self._fired, key, now, self.MAX_KEYS)
-        ctx = trigger.context or {}
-        name = ctx.get("app") or (app.rsplit("/", 1)[-1] if app else trigger.src_ip)
+        ctx = dict(trigger.context or {})
+        if ctx.get("remote_ip") != remote:
+            ctx = {k: ctx[k] for k in ("app", "exe", "signature", "process") if k in ctx}
+        ctx.update(remote_ip=remote, direction="outbound")
+        endpoint = observed.get("beacon") or observed.get("intel")
+        name = ctx.get("app") or (app.rsplit("/", 1)[-1] if app else client)
         host = ctx.get("remote_host") if ctx.get("remote_ip") == remote else None
         target = f"{host} ({remote})" if host else remote
         alert = Alert(
             alert_type=AlertType.CORRELATION,
             severity=Severity.CRITICAL,
             message=f"Likely command-and-control: {name} → {target}",
-            src_ip=trigger.src_ip if trigger.src_ip != remote else trigger.dst_ip,
+            src_ip=client,
             dst_ip=remote,
-            dst_port=int(port) if port.isdigit() else None,
-            protocol=trigger.protocol,
+            dst_port=endpoint[3] if endpoint else trigger.dst_port,
+            protocol=endpoint[4] if endpoint else trigger.protocol,
+            timestamp=now,
             rule_id=self.RULE,
             mitre_technique="T1071",
             tags=["likely_c2", "c2", "correlation"],
-            confidence=min(0.95, 0.5 + 0.15 * len(signals)),
+            confidence=min(0.95, 0.5 + 0.15 * independent),
             evidence={
                 "signals": sorted(signals),
                 "reasons": [_SIGNAL_LABELS[s] for s in sorted(signals)],
+                "supporting_alerts": [
+                    {"time": obs[0], "alert_id": obs[1], "detection": obs[2]}
+                    for obs in sorted(set(observed.values()))
+                ],
                 "exe": app if app and app.startswith("/") else None,
             },
-            context={**ctx, "remote_ip": remote, **({"remote_host": host} if host else {})},
+            context=ctx,
         )
         self._busy.on = True
         try:

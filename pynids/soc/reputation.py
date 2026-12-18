@@ -20,7 +20,7 @@ its per-minute rate limits, and adds what unattended use needs:
   left alone for a while.
 * **Escalation.**  When a trustworthy source calls an indicator malicious, a
   threat-intel alert is raised once, carrying the original alert's context,
-  so it reaches notifications, incidents and (if enabled) auto-blocking.
+  so it reaches notifications and incidents for review.
 """
 from __future__ import annotations
 

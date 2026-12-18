@@ -76,7 +76,7 @@ walkthrough, with what each step does and how to check it worked, is in
 
 | | |
 |---|---|
-| **Attacks & anomalies** | Port scans and host sweeps, brute force (SSH, RDP, VNC, mail …), SQL injection / XSS / path traversal, DNS tunnelling, C2 beaconing, large uploads, unsolicited traffic floods, DGA-style bursts of failed DNS lookups, and 77 tuned, MITRE-tagged signature rules (exploits, reverse shells, cleartext credentials, exposed services, C2 and tunnelling, crypto-mining, amplification, suspicious TLS certificates). Slow scans are caught through the connections that were refused or never answered, and attacks split across packets are put back together before they are judged |
+| **Attacks & anomalies** | Port scans and host sweeps, brute force (SSH, RDP, VNC, mail …), SQL injection / XSS / path traversal, DNS tunnelling, C2 beaconing, large uploads, unsolicited traffic floods, DGA-style bursts of failed DNS lookups, and 77 tuned, MITRE-tagged signature rules (exploits, reverse shells, cleartext credentials, exposed services, C2 and tunnelling, crypto-mining, amplification, suspicious TLS certificates). Slow scans are caught through the connections that were refused or never answered, and payload signatures can span consecutive TCP segments |
 | **Local network attacks** | ARP spoofing (your router's address answering from a different device, two devices fighting over one address, one device answering for many), ARP and ping sweeps, a second DHCP server, and a second IPv6 router: the ways someone on the same Wi-Fi gets between you and the internet |
 | **Live threat intelligence** | Every IP, DNS name, DNS alias (CNAME), TLS/QUIC hostname, TLS client fingerprint (JA3), server certificate and plaintext web address is checked against about 50,000 indicators: abuse.ch Feodo and SSLBL, C2IntelFeeds, Spamhaus DROP, Emerging Threats, blocklist.de, OpenPhish, and every Tor relay and exit, refreshed every 6 hours. A listed address that only knocks and gets no answer is a LOW note, not an alarm |
 | **Correlation** | Several different attack signatures from one source become a single CRITICAL "multi-vector attack" alert that lists the contributing detections in order and the ATT&CK tactics they span. Low-severity notes, hygiene findings and baseline events don't count |
@@ -84,7 +84,7 @@ walkthrough, with what each step does and how to check it worked, is in
 | **Automatic reputation** | The IPs, domains, URLs and program hashes behind notable alerts are checked with VirusTotal, AbuseIPDB, AlienVault OTX, GreyNoise and abuse.ch as soon as you add a free API key for them. A confirmed-malicious answer raises its own HIGH or CRITICAL alert. Only the SHA-256 of a program is sent, never the file |
 | **Connection tracking** | Every flow is followed both ways: who really opened it (even when capture starts mid-conversation), how it ended (open, no answer, refused, reset, closed), bytes and packets in each direction, and the TCP flag history. These facts are attached to every alert |
 | **Untrusted programs** | Every program that reaches the internet has its code signature checked (Apple, App Store, Developer ID, ad-hoc, unsigned, or tampered) and its location judged (`/tmp`, hidden folders, `/Users/Shared`, Downloads …). Homebrew, pip, npm and other dev-tool locations are recognised, so ordinary developer tools stay quiet |
-| **Likely command-and-control** | One CRITICAL alert when independent signals line up for the same program and server: regular check-ins, a bare IP never looked up in DNS, a blocklist hit, an untrusted binary, a brand-new program, or a server Shodan tags as C2 |
+| **Likely command-and-control** | Review regular connections and small, repeated exchanges inside one TCP session. A CRITICAL alert requires two kinds of evidence from timing, program risk and server reputation for the same client and server, scoped to the program when known. |
 | **Baseline** | Learns this Mac for a day, then flags change: a program using the network for the first time, or an app suddenly talking to a new country (browsers excluded) |
 | **Persistence** | Every LaunchAgent / LaunchDaemon is listed with the program it starts and that program's signature; untrusted programs are linked to the launch item that keeps restarting them |
 | **Your network** | Devices on your LAN (from the neighbour table, named via mDNS), with an alert when a new one joins and optional `nmap` identification |
@@ -267,6 +267,36 @@ curl -s http://127.0.0.1:8787/api/health    # {"ok": true, "version": "…"}
 pynids daemon logs -n 30                    # the last lines of the service log
 ```
 
+The health endpoint confirms the API is reachable. Check **`pynids status`** for
+the number of active signatures, current warnings and failure totals since startup.
+The dashboard shows **Monitoring degraded** when an interface is unavailable, rule
+loading fails, the database is retrying writes or a processing failure occurred in
+the past minute. Threat severity is reported separately.
+
+Open **Throughput → Capture and reassembly** for kernel counters per interface,
+queue depth and peak, completed IP datagrams, TCP gap fills and pending bytes.
+The warning banner counts the last 60 seconds. Interface and failure totals
+cover the session. Kernel drops occur before the capture queue. Queue drops
+mean inspection fell behind the reader. An unsupported socket reports
+**unavailable**. Neither counter measures traffic that never reached the sensor.
+
+When a segment is missing, PyNIDS waits for the missing bytes before inspecting
+later data in that TCP direction. An abandoned gap can also count as a limit
+event. Check **TCP limits reached** to distinguish the 1 MiB lookahead window,
+128 queued ranges and the 16 MiB shared memory budget. A high count alone
+does not identify the cause of the missing packets or indicate an attack.
+
+**Protection → Threat intelligence** lists each feed as fresh, stale, missing or
+invalid and flags failed refresh attempts separately. The daemon considers a
+feed stale after two refresh intervals (12 hours by default). A failed refresh
+keeps the previous usable cache. Check `pynids intel status` for the local cache.
+
+**Coverage limits.** PyNIDS reassembles IPv4 and IPv6 fragments and orders TCP
+segments independently in each direction. It cannot recover uncaptured bytes.
+A midstream capture starts with the first observed data. Conflicting queued
+overlaps, timeouts and memory limits can end reconstruction. Check the warnings
+and compare incomplete captures with host or application logs.
+
 ### 8. Set up the SOC tools (optional)
 
 The **Investigate** and **Email** tabs work straight away. These extras make them stronger.
@@ -414,6 +444,17 @@ The **power menu** in the popover controls PyNIDS itself:
 
 ### Widget
 
+* **Restart the app.** Click the circular arrow beside PyNIDS and confirm **Restart**.
+  The menu bar app rebuilds and reopens the app and widget from the local checkout,
+  including saved changes that have not been committed. Capture keeps running by default.
+  If the checkout has moved, the dialog offers to reopen the installed copy instead.
+  Clicking the rest of the widget still opens the dashboard.
+* **Getting updates.** Use **Update** for new commits from the remote repository.
+  The widget restart uses the code already on disk. After manually changing Python
+  files, select **Also reload the detection engine** in the restart dialog for
+  an installed launchd service. This requires macOS administrator approval and
+  briefly interrupts monitoring. Build failures are logged in
+  `~/Library/Logs/PyNIDS-app-build.log`.
 * **Headline.** "All clear", or how many notable (Medium or higher) alerts arrived in the last hour.
 * **This session.** Trackers, leaks and probes, encrypted DNS sessions, countries reached.
 * **Large size.** The latest alerts that need attention, and the busiest apps.
@@ -546,7 +587,8 @@ particular event.
 | `LAN-DHCP-ROGUE` | Two DHCP servers answered within 10 minutes of each other (HIGH) |
 | `LAN-RA-ROUTER` | A second IPv6 router is advertising itself (MEDIUM) |
 | `INTEL-INBOUND-PROBE` | A blocklisted address tried to connect and got no answer (LOW). The full-severity alert follows only if your Mac replies |
-| `HOST-C2-LIKELY` | Two or more independent C2 signals for the same program and server, at least one of them network-side (CRITICAL) |
+| `BEHAVIOR-TCP-HEARTBEAT` | Small, regular two-way exchanges on one persistent outbound TCP connection (MEDIUM with the opening handshake, LOW otherwise) |
+| `HOST-C2-LIKELY` | Two independent kinds of evidence for the same client and server, scoped to the program when known (CRITICAL) |
 
 ### Signature rule IDs
 
@@ -580,6 +622,14 @@ Other detectors worth knowing:
 * **Slow scans.** Connection attempts that are refused or never answered are remembered for 15 minutes. Failing against 15 ports of one host, or 20 hosts on one port, is a scan however slowly it runs.
 * **Split attacks.** An HTTP request cut across several packets is parsed once it is whole, and signature rules also match a pattern that straddles two packets, so `UNION SEL` + `ECT` is still SQL injection.
 * **Disguised trackers.** A first-party-looking name that is only an alias (CNAME) for a tracker's host is reported as a tracker.
+
+### Investigate recurring connections
+
+Open **Detections → Recurring connections**, or run `pynids callbacks` (`--json` for scripts). Choose **Review** for the strongest alert, observed timing, connection details and any supporting alerts. Check whether the program and destination are expected. Chat clients, device controllers and VPNs also use timers.
+
+The table tracks up to 256 program, client and service combinations this session. Sent and received counts measure later payload bytes observed on that service, including subsequent connections. Missing attribution can hide activity or combine different programs under **Unattributed**. The counters reset when the daemon restarts. Stored alerts remain in Events.
+
+By default the heartbeat detector waits for at least eight similar exchanges spanning at least three minutes. Each side sends 2–256 bytes within three seconds of the other side. The detector stores timing and sizes. A missing DNS name or a newly observed program adds context without raising a timing alert to CRITICAL. Automatic blocking settings are unchanged.
 
 ### Built to stay quiet on a normal Mac
 
@@ -631,9 +681,10 @@ If something is still noisy on your network, silence it with a suppression rule 
 * **Background service.** A launchd daemon running as root (`/Library/LaunchDaemons/com.pynids.daemon.plist`). It restarts itself on crashes and on network changes. Detection can be paused without stopping the service (`POST /api/detection`, used by the menu bar app).
 * **Capture.** A reader thread drains the BPF socket (`AF_PACKET` on Linux) into a bounded queue; the engine thread decodes raw frames itself. If the engine falls behind, packets are dropped and counted rather than piling up in memory.
 * **Flow tracking.** [`pynids/flow/tracker.py`](pynids/flow/tracker.py) keeps one entry per conversation. A flow first seen through its SYN-ACK, or through a reply from a well-known port, is still attributed to the real client. A reused port pair (a new SYN after a close, or a UDP exchange after 60 s of silence) starts a fresh flow, so each connection is counted once by the scan, brute-force and beacon detectors. Retransmitted bytes are not counted twice, and the TLS facts of a connection (requested name, JA3, negotiated version, certificate) are kept on the flow.
-* **Signature rules.** Compiled and validated once at load; a rule that fails to compile is skipped and reported, and the rest keep working. Rules needing payload are skipped outright on bare ACK packets. The daemon re-reads the rule files within 30 seconds of a change.
+* **Signature rules.** The daemon checks for changes every 30 seconds. If an edit fails validation, the previous rules and their threshold counters stay active. The Detections tab shows the problem.
+* **Alert timing.** Packet alerts use the capture timestamp. Replay uses that time for duplicate suppression and correlation, so running an hour of traffic in seconds preserves the original alert windows. A higher severity or a different matched threat indicator gets through even within the duplicate window.
 * **Alert guide.** [`pynids/alerts/guide.py`](pynids/alerts/guide.py) turns each alert into a summary, verdict, explanation, and next steps. The API attaches it as `about` on every alert.
-* **Storage.** Alerts go to SQLite with full-text search at `/Library/Application Support/PyNIDS/events.db`.
+* **Storage.** Alerts go to SQLite with full-text search at `/Library/Application Support/PyNIDS/events.db`. Critical alerts trigger an immediate batch flush when the writer is available. If a batch fails, PyNIDS retries and attempts to save an owner-only snapshot in `events.db.pending`. The next startup replays it by alert ID. Protect this file like the database. A full volume can prevent both writes. Abrupt termination can lose unflushed rows, and queue overflow can drop older alerts.
 * **Threat intel.** Hash-indexed, so a lookup takes about 4 µs regardless of feed size. Feeds:
 
   | Feed | Source | Used for |
@@ -667,13 +718,24 @@ pynids block list
 pynids block remove 203.0.113.50
 ```
 
-You can also block from any event in the dashboard, or by hovering a high-severity alert in
-the menu bar.
+Open a connection alert in the dashboard or hover over a high-severity alert in the
+menu bar to block its peer. DNS lookups can name a listed domain while the peer is a resolver,
+so the alert view omits that shortcut for DNS.
 
 * Blocks live in the pf sub-anchor `com.apple/250.PyNIDS`, which macOS's stock `pf.conf` already loads. No system file is edited.
 * Blocks **expire automatically**. `sudo .venv/bin/pynids daemon uninstall` lifts them all.
 * **Never blocked:** private, loopback, link-local, and multicast addresses, your router, and your DNS servers.
-* **Auto-block** (off by default, `response.auto_block: true`) acts only on threat-intel matches and correlated multi-vector attacks at CRITICAL, never on privacy events. There's a `dry_run` mode to try it safely.
+* **Auto-block** is off by default. It requires a locally initiated outbound connection to an exact C2, malware or botnet address, full detector confidence and CRITICAL severity by default. TCP requires an observed opening SYN. Cached IP lists must have been fetched within 48 hours. Local IP rules are operator-managed. Domains, DNS answers, whole networks, fingerprints, inbound traffic and correlations alone stay review-only.
+* **Try it first** by setting both `response.auto_block: true` and `response.dry_run: true` in the [daemon configuration](#-configuration), then restart the daemon. Review simulated decisions under **Protection** and in each alert. Dry run simulates manual blocks too. Its table stays in memory and the alert history retains the decisions.
+* **Enforce** by keeping `auto_block: true`, setting `dry_run: false`, and restarting the root daemon. Check `never_block` first. The default lifetime is one hour. Repeated matches leave the original expiry intact. Use **Protection → Unblock** to lift a block early. Add a trusted IP or CIDR to `never_block` to prevent future blocks. Even an exact listing can be wrong or affect other services sharing the address.
+
+### Investigate a notification
+
+Install the updated menu bar app with `bash macos/build.sh --install` and allow notifications when prompted. With the app running, choose **Investigate** on a banner or click the banner itself. A burst opens the most severe alert, with ties going to the newest. The daemon falls back to a plain banner when the app is unavailable. The dashboard also groups incoming notices and offers **Investigate** while notifications are enabled.
+
+The alert opens locally, even outside the current event filters. **Download evidence** saves JSON with the full recorded alert, guide, process and flow context where available, incident ID, response decision, linked records and current blocks attributed to the alert. **Copy local link** includes the alert ID and requires a signed-in browser. The export can contain paths, payload excerpts and network identifiers. Review it before sharing. An alert export cannot reconstruct uncaptured packets.
+
+A new `INTEL-DNS-ANSWER` finding records the question, alias chain, returned address, resolver, TTL and list details when a DNS answer points to a HIGH or CRITICAL listed IP. It is a MEDIUM observation. Check for a subsequent connection to the returned IP. For DNS threat alerts, expected-host rules match the queried name and expected-IP rules match the returned IP. Trusting a resolver no longer silences these alerts.
 
 ### Explain with Claude
 
@@ -833,6 +895,7 @@ behavioral:
   dga_nxdomain_threshold: 12         # distinct failing domains per client in dga_window (0 = off)
   dga_window: 60
   beacon_max_interval: 86400         # longest gap between check-ins still followed
+  heartbeat_min_pairs: 8             # 6–32 pairs on one TCP connection, 0 disables
 scan:
   slow_window: 900                   # refused / unanswered attempts count this long (0 = off)
 flow:
@@ -857,7 +920,9 @@ Signature rules are tuned separately, in `/Library/Application Support/PyNIDS/ru
 entries there override the built-in rules by `id` and are picked up without a restart (see
 [Writing signature rules](#writing-signature-rules)).
 
-The foreground CLI tools (`live`, `xray`, `pcap`) take `--config`. See
+The foreground CLI tools (`live`, `xray`, `pcap`) load packaged signatures by default.
+Use `--rules FILE` to replace them or `--rules none` to disable signatures.
+The daemon's local overrides apply only to the daemon. For other settings use `--config`. See
 [`configs/enterprise.yaml`](configs/enterprise.yaml) for every engine setting.
 
 ---
@@ -893,8 +958,8 @@ The foreground CLI tools (`live`, `xray`, `pcap`) take `--config`. See
 | `pynids keylog [--browser …]` | Launch a browser that logs TLS keys |
 | `pynids decrypt [PCAP…] [--wireshark]` | List decrypted requests from recorded traffic |
 | `sudo pynids xray --iface en0` | Live terminal X-Ray dashboard |
-| `sudo pynids live --iface en0 [--rules FILE\|builtin]` | Classic IDS output to the terminal |
-| `pynids pcap --file capture.pcap [--rules FILE\|builtin]` | Analyse a capture file |
+| `sudo pynids live --iface en0 [--rules FILE\|builtin\|none]` | Classic IDS output to the terminal |
+| `pynids pcap --file capture.pcap [--rules FILE\|builtin\|none]` | Analyse a capture file |
 | `pynids query --db FILE` / `pynids stats --db FILE` | Search / summarise a SQLite alert database |
 | `pynids validate FILE` | Check a rules or config file. Rules are compiled: bad operators, regexes, CIDRs, thresholds and unknown keys are reported |
 
@@ -968,6 +1033,7 @@ sudo .venv/bin/pynids query --db "/Library/Application Support/PyNIDS/events.db"
 
 | Problem | Fix |
 |---|---|
+| **Monitoring degraded** | Check `pynids status` and `pynids daemon logs -n 50`. For capture retries, verify the interface and filter. For queue drops, check the traffic rate and CPU load. For database retries, check free disk space and competing writers. Session totals remain visible after recovery. |
 | `pip install -e .` fails with *"setup.py not found … editable mode"* | Old pip. Run `pip install --upgrade pip`, then install again |
 | `sudo: pynids: command not found` | `sudo` doesn't see the venv. Use `sudo .venv/bin/pynids …` |
 | Dashboard says **"Capture needs root"** | The daemon isn't running as root. Run `sudo .venv/bin/pynids daemon install` |
@@ -1030,6 +1096,11 @@ python3 scripts/check_secrets.py --range --all     # scan the whole history
 A deliberate fake (a test fixture) is let through by putting `secret-scan: allow` on its line.
 
 ### Tests
+
+See the [validation report](benchmarks/README.md) for live kernel loss, endurance,
+labeled IoT-23 traffic, crash recovery and disk exhaustion results. The packaged
+detectors missed both Torii scenarios in this evaluation. Use additional sources
+of evidence when investigating unusual activity.
 
 ```bash
 pip install -e ".[dev,all]"
@@ -1129,10 +1200,12 @@ one raw byte, so `'\xffSMB\x72'` matches binary data.
 A port number alone is never an attack: match the opening SYN (`tcp.syn`) and say which
 direction or address scope makes the connection worth reporting, as the built-in rules do.
 
-Validate rules with `pynids validate my_rules.yaml`: it compiles every rule and reports bad
-operators, regexes, CIDRs, thresholds and unknown keys. A rule that fails to compile is skipped
-and listed on the **Detections** tab; the rest of the set keeps working. Use
-`--rules builtin` with `pynids live` / `pynids pcap` to run the built-in set from the terminal.
+Validate a standalone ruleset with `pynids validate my_rules.yaml --type rules`.
+The primary file needs a nonempty `rules` list with unique IDs. At startup the daemon
+keeps valid rules and reports problems. An invalid override leaves the base rule in place.
+During a reload, any validation error rejects the entire edit. Fix the file and save
+again to retry. Deleting the optional override file restores the base rules.
+`pynids pcap` exits with an error if its rules fail validation.
 
 ### Embedding the engine
 
@@ -1179,7 +1252,7 @@ catalogue ([`pynids/alerts/mitre.py`](pynids/alerts/mitre.py)).
 | Command & Scripting Interpreter | T1059.* | Signatures (reverse shells, PowerShell, Python) |
 | Application Layer Protocol: DNS | T1071.004 | `DnsTunnelingDetector`, `DohDetector` |
 | Application Layer Protocol: Web | T1071.001 | Signatures, X-Ray detectors |
-| Application Layer Protocol (C2) | T1071 | `BeaconingDetector`, threat intel |
+| Application Layer Protocol (C2) | T1071 | `BeaconingDetector`, `HeartbeatDetector`, `C2Correlator`, threat intel |
 | Exfiltration Over C2 Channel | T1041 | `DataExfiltrationDetector` |
 | Exfiltration Over Alternative Protocol | T1048.003 | Signature (DNS TXT) |
 | Remote Services (SMB / RDP) | T1021.* | Signatures |

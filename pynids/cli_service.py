@@ -192,6 +192,42 @@ def status_cmd() -> None:
     _print_status()
 
 
+@main.command("callbacks")
+@click.option("--json", "as_json", is_flag=True, help="Print all session rows as JSON.")
+def callbacks_cmd(as_json: bool) -> None:
+    """Review regular check-ins and likely command-and-control activity."""
+    try:
+        detections = _client().get("/api/detections")
+    except RuntimeError as exc:
+        raise click.ClickException(str(exc)) from exc
+    if "callbacks" not in detections:
+        raise click.ClickException("Reload the detection engine to enable callback monitoring.")
+    rows = detections["callbacks"]
+    if as_json:
+        click.echo(json.dumps(rows, indent=2))
+        return
+    if not rows:
+        click.echo("No recurring connections or likely command-and-control alerts this session.")
+        return
+    table = Table(title="Recurring connections this session", caption="Bytes sent and received since first alert")
+    for column in ("Priority", "Program / client", "Server", "Interval", "Sent / received", "Last data"):
+        table.add_column(column)
+    for row in rows:
+        server = row["server"]
+        if ":" in server:
+            server = f"[{server}]"
+        if row.get("port"):
+            server += f":{row['port']}"
+        table.add_row(
+            Text(row["severity"], style=_SEV_STYLE.get(row["severity"], "")),
+            Text("\n".join(filter(None, (row.get("app"), row.get("client"))))),
+            Text(server), f"{row['period']} s" if row.get("period") else "—",
+            f"{_fmt_bytes(row['bytes_out'])} / {_fmt_bytes(row['bytes_in'])}",
+            datetime.fromtimestamp(row["last_data"]).strftime("%b %d %H:%M:%S") if row["last_data"] else "—",
+        )
+    console.print(table)
+
+
 def _print_status() -> None:
     from .service import launchd
     from .service.client import DaemonUnavailable
@@ -216,6 +252,23 @@ def _print_status() -> None:
     t.add_column()
     t.add_row("State", f"[bold]{st.get('state')}[/bold] on {' + '.join(st.get('interfaces') or ['—'])}"
                        f"  ·  up {st.get('uptime', 0) // 60} min")
+    if "rules" in st:
+        t.add_row("Signatures", f"{st['rules']} active")
+    for iface, row in st.get("kernel", {}).items():
+        t.add_row(Text(f"Kernel capture ({iface})"), Text(
+            "unavailable" if row["backend"] == "unavailable" else
+            f"{row['backend']} · {row['received']:,} received, {row['dropped']:,} dropped"
+            + (f" · {_fmt_bytes(row['buffer_size'])} buffer" if row.get("buffer_size") else "")))
+    if "reassembly" in st:
+        r = st["reassembly"]
+        t.add_row("Reassembly", f"{r['ip_completed']:,} IP datagrams · {r['tcp_reordered']:,} TCP gap fills")
+    for warning in st.get("warnings", []):
+        t.add_row("Warning", Text(warning, style="yellow"))
+    if st.get("failure_counts"):
+        t.add_row("Session failures", Text(", ".join(
+            f"{name} ({n})" for name, n in st["failure_counts"].items())))
+    if st.get("capture_errors"):
+        t.add_row("Last capture error", Text(st["capture_errors"][-1]))
     t.add_row("Threat level", Text(s.get("level", "ok").upper(), style=level_style.get(s.get("level"), "")))
     t.add_row("Traffic", f"{s['packets']:,} packets · {_fmt_bytes(s['bytes'])} · "
                          f"{s['rates']['pps']} pkt/s now")
@@ -231,9 +284,15 @@ def _print_status() -> None:
               f"app attribution {onoff(st.get('process_attribution'))} · GeoIP {onoff(st.get('geoip'))} · "
               f"notifications {onoff(st.get('notifications'))} · auto-block {onoff(st.get('auto_block'))} · "
               f"Claude {onoff(st.get('ai'))}")
-    t.add_row("Blocked IPs", str(s.get("blocked", 0)))
+    if st.get("dry_run"):
+        t.add_row("Simulated blocks", str(s.get("simulated_blocks", 0)))
+    else:
+        t.add_row("Blocked IPs", str(s.get("blocked", 0)))
     age = st.get("feeds_age_hours")
-    t.add_row("Threat intel", "not downloaded yet" if age is None else f"feeds {age} h old")
+    t.add_row("Threat intel", "incomplete cache" if age is None else f"oldest feed {age} h old")
+    for label, names in st.get("feed_health", {}).items():
+        if isinstance(names, list) and names:
+            t.add_row(label.replace("_", " ").capitalize(), Text(", ".join(names)))
     if s.get("last_alert"):
         la = s["last_alert"]
         t.add_row("Latest alert", Text(f"{la['severity']} ", style=_SEV_STYLE.get(la["severity"], "")) +
@@ -310,9 +369,11 @@ def intel_status() -> None:
     t.add_column("Used for")
     t.add_column("Entries", justify="right")
     t.add_column("Fetched")
+    t.add_column("Health")
     for row in feeds.feed_status():
         fetched = datetime.fromtimestamp(row["fetched"]).strftime("%Y-%m-%d %H:%M") if row["fetched"] else "never"
-        t.add_row(row["name"], row["description"], f"{row['entries']:,}", fetched)
+        t.add_row(row["name"], row["description"], f"{row['entries']:,}", fetched,
+                  row["state"] + (" · refresh failed" if row["refresh_failed"] else ""))
     console.print(t)
 
 
@@ -429,7 +490,8 @@ def block_add(ip: str, reason: str, ttl: int) -> None:
     except Exception as exc:  # noqa: BLE001
         _fail(str(exc))
     until = datetime.fromtimestamp(entry["expires"]).strftime("%H:%M") if entry.get("expires") else "never"
-    console.print(f"[green]✓[/green] Blocked [bold]{ip}[/bold] (lifts at {until})")
+    action = "Simulated block of" if entry.get("simulated") else "Blocked"
+    console.print(f"[green]✓[/green] {action} [bold]{ip}[/bold] (lifts at {until})")
 
 
 @block.command("remove")
@@ -460,7 +522,7 @@ def block_list() -> None:
     t.add_column("Expires")
     for r in rows:
         exp = datetime.fromtimestamp(r["expires"]).strftime("%H:%M") if r.get("expires") else "never"
-        t.add_row(r["ip"], r["reason"][:70], r["source"], exp)
+        t.add_row(r["ip"], r["reason"][:70], ("simulated " if r.get("simulated") else "") + r["source"], exp)
     console.print(t)
 
 

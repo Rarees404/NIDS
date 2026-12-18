@@ -35,6 +35,7 @@ from __future__ import annotations
 import ipaddress
 import json
 import logging
+import math
 import re
 import subprocess
 import threading
@@ -79,6 +80,7 @@ class BlockEntry:
     expires: Optional[float]
     source: str = "manual"  # "manual" | "auto"
     alert_id: Optional[str] = None
+    simulated: bool = False
 
 
 class BlockRefused(ValueError):
@@ -90,7 +92,10 @@ def canonical_ip(ip: str) -> str:
 
     Also what keeps pfctl arguments safe: the canonical form never starts with "-".
     """
-    return str(ipaddress.ip_address(str(ip).strip()))
+    addr = ipaddress.ip_address(str(ip).strip())
+    if getattr(addr, "scope_id", None):
+        raise ValueError("Scoped addresses cannot be blocked")
+    return str(getattr(addr, "ipv4_mapped", None) or addr)
 
 
 def _canonical_or_none(ip: str) -> Optional[str]:
@@ -121,7 +126,7 @@ class PfBlocker:
         self.ledger_path = Path(ledger_path) if ledger_path else blocklist_path()
         self.dry_run = dry_run
         self._run = runner
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()
         self._entries: Dict[str, BlockEntry] = {}
         self._anchor_loaded = False
         self._never: List[ipaddress._BaseNetwork] = []
@@ -132,7 +137,9 @@ class PfBlocker:
                 logger.warning("Ignoring invalid never_block entry %r", item)
         self._protected_ips = set(_system_critical_ips())
         self._protected_at = time.monotonic()
-        self._load_ledger()
+        # Simulations must never be restored as real blocks on a restart.
+        if not dry_run:
+            self._load_ledger()
 
     # ------------------------------------------------------------------
     # Public API
@@ -141,14 +148,14 @@ class PfBlocker:
     def check_blockable(self, ip: str) -> None:
         """Raise :class:`BlockRefused` if *ip* is protected by a guard rail."""
         try:
-            addr = ipaddress.ip_address(ip)
+            addr = ipaddress.ip_address(canonical_ip(ip))
         except ValueError:
             raise BlockRefused(f"{ip!r} is not a valid IP address") from None
         ip = str(addr)
-        if not addr.is_global or addr.is_multicast:
+        if not addr.is_global or addr.is_multicast or addr.is_reserved:
             raise BlockRefused(f"{ip} is a local/private/reserved address — never blocked")
         if ip in {_canonical_or_none(p) for p in self._protected()}:
-            raise BlockRefused(f"{ip} is your gateway or DNS server — never blocked")
+            raise BlockRefused(f"{ip} is a local interface, gateway or DNS server — never blocked")
         for net in self._never:
             if addr.version == net.version and addr in net:
                 raise BlockRefused(f"{ip} is on the never_block allowlist ({net})")
@@ -165,12 +172,16 @@ class PfBlocker:
         ip = canonical_ip(ip)
         if not ttl:  # every block expires
             ttl = DEFAULT_TTL
+        if not math.isfinite(ttl):
+            raise BlockRefused("Block duration must be finite")
         now = time.time()
         entry = BlockEntry(
             ip=ip, reason=reason, created=now,
-            expires=now + ttl, source=source, alert_id=alert_id,
+            expires=now + ttl, source=source, alert_id=alert_id, simulated=self.dry_run,
         )
         with self._lock:
+            if source == "auto" and ip in self._entries:
+                return self._entries[ip]  # never extend an existing timer or replace a manual decision
             if not self.dry_run:
                 self._ensure_anchor()
                 self._pfctl("-a", ANCHOR, "-t", TABLE, "-T", "add", ip)
@@ -186,9 +197,12 @@ class PfBlocker:
     def unblock(self, ip: str) -> bool:
         ip = canonical_ip(ip)  # ValueError for anything else: never reaches pfctl
         with self._lock:
-            existed = self._entries.pop(ip, None) is not None
+            existed = ip in self._entries
             if not self.dry_run:
-                self._pfctl("-a", ANCHOR, "-t", TABLE, "-T", "delete", ip, check=False)
+                # A failed deletion of an active rule must remain eligible for retry.
+                self._pfctl("-a", ANCHOR, "-t", TABLE, "-T", "delete", ip,
+                            check=existed and self._anchor_loaded)
+            self._entries.pop(ip, None)
             self._save_ledger()
         return existed
 
@@ -227,16 +241,31 @@ class PfBlocker:
         """Lift blocks whose expiry has passed.  Returns the IPs unblocked."""
         now = time.time()
         with self._lock:
-            due = [ip for ip, e in self._entries.items() if e.expires and e.expires <= now]
-        for ip in due:
-            self.unblock(ip)
-        return due
+            removed = []
+            for ip, entry in list(self._entries.items()):
+                if entry.expires and entry.expires > now:
+                    try:
+                        self.check_blockable(ip)
+                        continue
+                    except BlockRefused:
+                        pass  # network changed, this IP is now protected
+                try:
+                    self.unblock(ip)
+                    removed.append(ip)
+                except RuntimeError as exc:
+                    logger.error("Will retry removing %s: %s", ip, exc)
+            return removed
 
     def sync(self) -> None:
         """Re-apply the ledger to pf (after a reboot or pf flush)."""
         self.expire()
         with self._lock:
-            if self.dry_run or not self._entries:
+            if self.dry_run:
+                return
+            if not self._entries:
+                # A restart may have kept the previous process's anchor alive.
+                if self.ledger_path.exists():
+                    self.unload()
                 return
             self._ensure_anchor()
             self._pfctl("-a", ANCHOR, "-t", TABLE, "-T", "replace", *self._entries.keys())
@@ -266,7 +295,7 @@ class PfBlocker:
         # that keeps pf enabled; it is harmless if pf is already on.
         status = self._pfctl("-s", "info", check=False)
         if "Status: Enabled" not in (status.stdout or ""):
-            self._pfctl("-E", check=False)
+            self._pfctl("-E")
         self._anchor_loaded = True
 
     def _pfctl(self, *args: str, stdin: Optional[str] = None, check: bool = True):
@@ -290,19 +319,26 @@ class PfBlocker:
     def _load_ledger(self) -> None:
         try:
             data = json.loads(self.ledger_path.read_text(encoding="utf-8"))
-            for item in data.get("blocks", []):
-                entry = BlockEntry(**item)
-                ip = _canonical_or_none(entry.ip)
-                if ip is None:
+            if not isinstance(data, dict) or not isinstance(data.get("blocks"), list):
+                return
+            for item in data["blocks"]:
+                try:
+                    entry = BlockEntry(**item)
+                    ip = canonical_ip(entry.ip)
+                    self.check_blockable(ip)
+                    if (entry.simulated or not entry.expires or not math.isfinite(entry.expires)
+                            or entry.expires <= time.time() or not math.isfinite(entry.created)):
+                        continue
+                except (ValueError, TypeError, OverflowError):
                     continue
                 entry.ip = ip
-                if not entry.expires:  # from before every block had to expire
-                    entry.expires = time.time() + DEFAULT_TTL
                 self._entries[ip] = entry
         except (OSError, ValueError, TypeError, KeyError):
             pass
 
     def _save_ledger(self) -> None:
+        if self.dry_run:
+            return
         try:
             self.ledger_path.parent.mkdir(parents=True, exist_ok=True)
             tmp = self.ledger_path.with_suffix(".tmp")
@@ -317,7 +353,8 @@ class PfBlocker:
 
 def _system_critical_ips() -> List[str]:
     """Default gateway(s) and configured DNS servers — never block these."""
-    ips: List[str] = []
+    from ..enrich.process import local_addresses
+    ips = list(local_addresses())
     for family in ("-inet", "-inet6"):
         try:
             out = subprocess.run(
@@ -349,47 +386,83 @@ def _system_critical_ips() -> List[str]:
 # ---------------------------------------------------------------------------
 
 class AutoBlockPolicy(BaseOutput):
-    """
-    Alert output that blocks the remote IP of qualifying alerts.
-
-    Only alerts with a definite malicious verdict qualify by default —
-    threat-intel matches and correlated multi-vector attacks — and only at
-    or above ``min_severity``.  Behavioural/privacy alerts (trackers,
-    WebRTC, QUIC …) never trigger a block.
-    """
+    """Decide before live, SQLite and notification outputs snapshot the event."""
 
     def __init__(
         self,
-        blocker: PfBlocker,
+        blocker: Optional[PfBlocker],
         min_severity: Severity = Severity.CRITICAL,
-        alert_types: Iterable[str] = ("threat_intel", "correlation"),
-        ttl: float = 3600.0,
+        alert_types: Iterable[str] = ("threat_intel",),
+        ttl: float = DEFAULT_TTL,
         on_block: Optional[Callable[[BlockEntry, Alert], None]] = None,
+        enabled: bool = True,
     ) -> None:
         self.blocker = blocker
+        self.enabled = enabled
         self.min_severity = min_severity
-        self.alert_types = {AlertType(t) for t in alert_types}
+        self.alert_types = set(alert_types)
         self.ttl = ttl
         self.on_block = on_block
 
-    def emit(self, alert: Alert) -> None:
-        if alert.alert_type not in self.alert_types or alert.severity < self.min_severity:
-            return
-        remote = alert.context.get("remote_ip") or alert.dst_ip
-        if alert.context.get("direction") == "inbound" or alert.alert_type == AlertType.CORRELATION:
-            remote = alert.src_ip
-        if not remote or self.blocker.is_blocked(remote):
-            return
+    def _skip_reason(self, alert: Alert) -> Optional[str]:
+        if not self.enabled:
+            return "Automatic blocking is off."
+        if self.blocker is None:
+            return "The firewall is unavailable."
+        if alert.alert_type != AlertType.THREAT_INTEL or alert.alert_type.value not in self.alert_types:
+            return "This detection requires review."
+        if alert.severity < max(self.min_severity, Severity.HIGH) or alert.confidence != 1.0:
+            return "Severity or detector confidence is below the blocking threshold."
+        ev, ctx = alert.evidence, alert.context
+        if ({"dns", "inbound_probe", "ja3", "certificate", "reputation", "sni"} & set(alert.tags)
+                or ev.get("query_name")):
+            return "Indirect indicators and inbound probes require review."
+        if ev.get("matched_endpoint") != "destination" or ev.get("category") not in {"c2", "malware", "botnet"}:
+            return "Only direct destination IP matches for C2, botnets or malware qualify."
+        flow = ctx.get("flow") or {}
+        if (ctx.get("direction") != "outbound" or not alert.src_ip or not alert.dst_ip
+                or ctx.get("remote_ip") != alert.dst_ip or flow.get("initiator") != alert.src_ip
+                or alert.protocol not in ("tcp", "udp") or not alert.dst_port
+                or alert.dst_port in (53, 853) or alert.src_port in (53, 853)
+                or (alert.protocol == "tcp" and "S" not in (flow.get("history") or ""))):
+            return "No qualifying locally initiated outbound connection."
         try:
-            entry = self.blocker.block(
-                remote, reason=alert.message, ttl=self.ttl,
-                source="auto", alert_id=alert.alert_id,
-            )
-        except BlockRefused as exc:
-            logger.info("Auto-block skipped: %s", exc)
+            network = ipaddress.ip_network(ev.get("matched_indicator"))
+            if network.num_addresses != 1 or network.network_address != ipaddress.ip_address(alert.dst_ip):
+                return "The indicator must match exactly one destination address."
+        except (ValueError, TypeError):
+            return "No valid IP indicator."
+        if ev.get("feed") != "local":
+            fetched = ev.get("feed_fetched")
+            if not ev.get("feed") or not isinstance(fetched, (int, float)) or not 0 <= time.time() - fetched <= 48 * 3600:
+                return "Missing or stale feed. Refresh threat intelligence before blocking."
+        if not math.isfinite(self.ttl) or not 60 <= self.ttl <= 7 * 86400:
+            return "Automatic block duration must be between one minute and seven days."
+        return None
+
+    def emit(self, alert: Alert) -> None:
+        if alert.severity < Severity.HIGH and alert.alert_type != AlertType.THREAT_INTEL:
             return
-        except Exception as exc:  # noqa: BLE001
+        decision = {"status": "skipped"}
+        alert.context = {**alert.context, "response": decision}
+        reason = self._skip_reason(alert)
+        if reason:
+            decision["reason"] = reason
+            return
+        remote = alert.dst_ip
+        try:
+            entry = self.blocker.block(remote, reason=alert.message, ttl=self.ttl,
+                                       source="auto", alert_id=alert.alert_id)
+        except BlockRefused as exc:
+            decision["reason"] = str(exc)
+            return
+        except Exception as exc:
+            decision.update(status="failed", reason=str(exc))
             logger.error("Auto-block of %s failed: %s", remote, exc)
             return
-        if self.on_block:
+        existing = entry.alert_id != alert.alert_id
+        decision.update(status="simulated" if entry.simulated else "existing" if existing else "blocked",
+                        ip=entry.ip, expires=entry.expires, source=entry.source, alert_id=entry.alert_id,
+                        reason="Already in the table." if existing else "Exact outbound malicious IP match.")
+        if self.on_block and not existing:
             self.on_block(entry, alert)

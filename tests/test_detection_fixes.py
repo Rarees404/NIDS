@@ -134,7 +134,22 @@ def _self_signed(tmp_path, common_name="internal.example", days=30, start_days_a
 
 
 def _handshake(tmp_path, sni, max_version, **cert_args):
-    """(ClientHello bytes, server first-flight bytes) of a real handshake."""
+    """Use native TLS when available, otherwise test the same wire fields on LibreSSL."""
+    if max_version == ssl.TLSVersion.TLSv1_3 and not ssl.HAS_TLSv1_3:
+        from .test_encrypted_sni import client_hello
+
+        def record(message):
+            return b"\x16\x03\x03" + len(message).to_bytes(2, "big") + message
+
+        # A segmented ServerHello with legacy_version 1.2, supported_versions
+        # selecting 1.3 and a large key_share. No certificate in plaintext.
+        share = b"\x11\xec\x04\x40" + bytes(1088)
+        extensions = (b"\x00\x2b\x00\x02\x03\x04" +
+                      b"\x00\x33" + len(share).to_bytes(2, "big") + share)
+        body = (b"\x03\x03" + bytes(32) + b"\x00\x13\x01\x00" +
+                len(extensions).to_bytes(2, "big") + extensions)
+        return record(client_hello(sni)), record(b"\x02" + len(body).to_bytes(3, "big") + body)
+
     cert_file, key_file = _self_signed(tmp_path, **cert_args)
     server_ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     server_ctx.load_cert_chain(cert_file, key_file)

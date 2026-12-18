@@ -73,14 +73,16 @@ _config_option = click.option(
 )
 _rules_option = click.option(
     "--rules", "-r",
-    default=None,
-    help="Signature rules YAML file, or 'builtin' for the tuned set shipped with PyNIDS.",
-    metavar="FILE",
+    default="builtin", show_default=True,
+    help="Use packaged signatures, a YAML file, or 'none' to disable signatures.",
+    metavar="builtin|FILE|none",
 )
 
 
 def _resolve_rules(rules: Optional[str]) -> Optional[str]:
-    """``builtin`` → the packaged ruleset; anything else is a path."""
+    """Resolve the same signature choices as the daemon."""
+    if rules and rules.strip().lower() == "none":
+        return None
     if rules and rules.strip().lower() == "builtin":
         from .engine import BUILTIN_RULES
         return str(BUILTIN_RULES)
@@ -198,7 +200,7 @@ def _build_engine(
         if sq_cfg.get("enabled"):
             effective_sqlite = sq_cfg.get("path", "pynids-alerts.db")
     if effective_sqlite:
-        mgr.register_output(SQLiteOutput(path=effective_sqlite))
+        mgr.register_output(SQLiteOutput(path=effective_sqlite, failures=mgr.failures))
 
     # JSON file from config
     jf_cfg = out_cfg.get("json_file", {})
@@ -283,14 +285,15 @@ def live(
         config_path, rules, min_severity, verbose,
         json_output=(output == "json"), sqlite_path=sqlite
     )
-    _print_banner(iface=iface, rules=rules, config=config_path)
+    if output == "text":
+        _print_banner(iface=iface, rules=rules, config=config_path)
 
     # Hot-reload background watcher
     _stop_event = threading.Event()
-    if rules and reload_interval > 0:
+    if _resolve_rules(rules) and reload_interval > 0:
         def _watcher() -> None:
             while not _stop_event.wait(timeout=reload_interval):
-                if engine.reload_rules():
+                if engine.reload_rules() and output == "text":
                     console.print(
                         f"[dim][{time.strftime('%H:%M:%S')}] Rules hot-reloaded from "
                         f"{rules}[/dim]"
@@ -300,11 +303,13 @@ def live(
         watcher_thread.start()
 
     try:
-        sniff_live(iface=iface, engine_callback=engine.process_packet, bpf_filter=bpf)
+        sniff_live(iface=iface, engine_callback=engine.process_packet, bpf_filter=bpf,
+                   failures=engine.failures)
     finally:
         _stop_event.set()
         engine.alert_manager.close()
-        _print_stats(engine)
+        if output == "text":
+            _print_stats(engine)
 
 
 # ---------------------------------------------------------------------------
@@ -349,6 +354,8 @@ def pcap(
 
     start = time.time()
     try:
+        if engine.stats["rule_problems"]:
+            raise click.ClickException("Cannot replay with invalid rules. " + engine.rules()["problems"][0])
         count = replay_pcap(pcap_path=pcap_file, engine_callback=engine.process_packet)
     finally:
         engine.alert_manager.close()
@@ -476,7 +483,7 @@ def xray(
     if json_log:
         mgr.register_output(JsonFileOutput(path=json_log))
     if sqlite:
-        mgr.register_output(SQLiteOutput(path=sqlite))
+        mgr.register_output(SQLiteOutput(path=sqlite, failures=mgr.failures))
 
     from .paths import intel_dir
     cfg.setdefault("intel", {}).setdefault("feeds_dir", str(intel_dir()))
@@ -512,6 +519,8 @@ def xray(
                         iface=if_name,
                         engine_callback=engine.process_packet,
                         bpf_filter=filter_str,
+                        stop_event=stop_signal,
+                        failures=engine.failures,
                     )
                 except Exception as exc:  # noqa: BLE001 — surface in dashboard
                     console.print(f"[red]Capture on {if_name} failed: {exc}[/red]")
@@ -539,6 +548,9 @@ def xray(
             except KeyboardInterrupt:
                 pass
     finally:
+        stop_signal.set()
+        for thread in capture_threads:
+            thread.join(timeout=3)
         dashboard.close()
         engine.alert_manager.close()
         _print_stats(engine)
@@ -785,16 +797,20 @@ def validate(file: str, file_type: str) -> None:
         sys.exit(1)
 
     # Auto-detect
+    if not isinstance(data, dict):
+        raise click.ClickException("Expected a YAML mapping.")
     if file_type == "auto":
-        file_type = "rules" if "rules" in (data or {}) else "config"
+        file_type = "rules" if "rules" in data else "config"
 
     if file_type == "rules":
-        rules = (data or {}).get("rules", []) or []
+        rules = data.get("rules")
+        if not isinstance(rules, list) or not rules:
+            raise click.ClickException("Expected a non-empty top-level 'rules' list.")
         # Compiles every rule: bad operators, regexes, CIDRs, thresholds and
         # unknown keys are reported, not just missing fields.
         problems = _validate_rules(rules)
         for problem in problems:
-            console.print(f"[yellow]{problem}[/yellow]")
+            console.print(problem, style="yellow", markup=False)
         errors = len(problems)
         if errors == 0:
             console.print(f"[green]✓ {len(rules)} rules validated — no errors[/green]")
@@ -831,6 +847,15 @@ def _print_stats(engine: DetectionEngine) -> None:
     table.add_column("Key", style="dim")
     table.add_column("Value", style="bold")
     table.add_row("Packets processed", str(s["packets_processed"]))
+    table.add_row("Active signature rules", str(s["rules"]))
+    for iface, row in s["kernel"].items():
+        table.add_row(f"Kernel capture ({iface})", Text(
+            "unavailable" if row["backend"] == "unavailable" else
+            f"{row['received']:,} received, {row['dropped']:,} dropped"))
+    if s["rule_problems"]:
+        table.add_row("Rule problems", str(s["rule_problems"]))
+    for stage, count in s["failures"]["totals"].items():
+        table.add_row(stage, str(count))
     table.add_row("Throughput", f"{s['packets_per_second']} pkt/s")
     table.add_row("Active flows", str(s["active_flows"]))
     table.add_row("Uptime", f"{s['uptime_seconds']:.1f}s")

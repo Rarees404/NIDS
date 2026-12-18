@@ -22,9 +22,8 @@ SDK="$(xcrun --sdk macosx --show-sdk-path)"
 ARCH="$(uname -m)"
 TARGET="$ARCH-apple-macos14.0"
 VERSION="$(grep -m1 '^version' "$HERE/../pyproject.toml" | cut -d'"' -f2)"
-# Monotonic build number that fits in 32 bits (minutes since the Unix epoch);
-# WidgetKit compares it against LaunchServices' record of the installed app.
-BUILD="$(( $(date +%s) / 60 ))"
+# WidgetKit compares this with the installed app, even for rapid rebuilds.
+BUILD="$(date +%s)"
 # Git tree of macos/ this was built from: after an in-app update the menu bar
 # app compares it with the checkout and rebuilds itself when they differ.
 SOURCE_TREE="$(git -C "$HERE/.." rev-parse HEAD:macos 2>/dev/null || true)"
@@ -54,6 +53,7 @@ for pair in "App-Info.plist:$APP/Contents/Info.plist" "Widget-Info.plist:$APPEX/
       -e "s/__SOURCE_TREE__/$SOURCE_TREE/" \
       "$SRC/Resources/$src" > "$dst"
 done
+plutil -insert PyNIDSCheckout -string "$(cd "$HERE/.." && pwd -P)" "$APP/Contents/Info.plist"
 printf 'APPL????' > "$APP/Contents/PkgInfo"
 
 echo "==> Signing (ad-hoc)"
@@ -68,9 +68,21 @@ if [[ $INSTALL -eq 1 ]]; then
   DEST="$HOME/Applications"
   mkdir -p "$DEST"
   echo "==> Installing to $DEST"
+  STAGE="$(mktemp -d "$DEST/.pynids-install.XXXXXXXX")"
+  # Never discard the previous bundle on an interrupted replacement.
+  trap 'if [[ ! -d "$STAGE/previous.app" ]]; then rm -rf "$STAGE"; fi' EXIT
+  cp -R "$APP" "$STAGE/PyNIDS.app"
+  codesign --verify --deep --strict "$STAGE/PyNIDS.app"
+  if [[ -d "$DEST/PyNIDS.app" ]]; then
+    mv "$DEST/PyNIDS.app" "$STAGE/previous.app"
+  fi
+  if ! mv "$STAGE/PyNIDS.app" "$DEST/PyNIDS.app"; then
+    if [[ -d "$STAGE/previous.app" ]]; then
+      mv "$STAGE/previous.app" "$DEST/PyNIDS.app"
+    fi
+    exit 1
+  fi
   pkill -x PyNIDS 2>/dev/null || true
-  rm -rf "$DEST/PyNIDS.app"
-  cp -R "$APP" "$DEST/"
   LSREGISTER=/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister
   # Only the installed copy may be registered: a second copy (the build
   # folder) makes WidgetKit reject timelines with "Bundle version did not match".
@@ -81,7 +93,16 @@ if [[ $INSTALL -eq 1 ]]; then
   # timelines that WidgetKit discards — stop it so the new one launches.
   pkill -x PyNIDSWidget 2>/dev/null || true
   rm -rf "$APP"   # the installed copy is the only one that should exist
-  open "$DEST/PyNIDS.app"
+  if ! open -n "$DEST/PyNIDS.app"; then
+    if [[ -d "$STAGE/previous.app" ]]; then
+      mv "$DEST/PyNIDS.app" "$STAGE/failed.app"
+      mv "$STAGE/previous.app" "$DEST/PyNIDS.app"
+      "$LSREGISTER" -f "$DEST/PyNIDS.app" || true
+      open "$DEST/PyNIDS.app" || true
+    fi
+    exit 1
+  fi
+  rm -rf "$STAGE/previous.app"
   echo
   echo "PyNIDS is in your menu bar."
   echo "Add the widget: right-click the desktop → Edit Widgets → search \"PyNIDS\"."

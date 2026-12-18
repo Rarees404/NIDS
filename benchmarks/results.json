@@ -1,0 +1,181 @@
+{
+  "system": "Darwin",
+  "arch": "arm64",
+  "python": "3.9.6",
+  "accuracy": {
+    "counts": {
+      "tp": 6,
+      "tn": 9,
+      "fp": 0,
+      "fn": 0
+    },
+    "precision": 1.0,
+    "recall": 1.0,
+    "cases": [
+      {
+        "case": "DNS listed.example",
+        "expected": "detector:threat_intel",
+        "observed": [
+          "detector:threat_intel"
+        ],
+        "result": "tp",
+        "packets": 1,
+        "failures": {}
+      },
+      {
+        "case": "fragmented DNS listed.example",
+        "expected": "detector:threat_intel",
+        "observed": [
+          "detector:threat_intel"
+        ],
+        "result": "tp",
+        "packets": 3,
+        "failures": {}
+      },
+      {
+        "case": "HTTP listed.example",
+        "expected": "detector:threat_intel",
+        "observed": [
+          "detector:threat_intel"
+        ],
+        "result": "tp",
+        "packets": 4,
+        "failures": {}
+      },
+      {
+        "case": "reordered HTTP listed.example",
+        "expected": "detector:threat_intel",
+        "observed": [
+          "detector:threat_intel"
+        ],
+        "result": "tp",
+        "packets": 5,
+        "failures": {}
+      },
+      {
+        "case": "DNS normal.example",
+        "expected": null,
+        "observed": [],
+        "result": "tn",
+        "packets": 1,
+        "failures": {}
+      },
+      {
+        "case": "fragmented DNS normal.example",
+        "expected": null,
+        "observed": [],
+        "result": "tn",
+        "packets": 3,
+        "failures": {}
+      },
+      {
+        "case": "HTTP normal.example",
+        "expected": null,
+        "observed": [],
+        "result": "tn",
+        "packets": 4,
+        "failures": {}
+      },
+      {
+        "case": "reordered HTTP normal.example",
+        "expected": null,
+        "observed": [],
+        "result": "tn",
+        "packets": 5,
+        "failures": {}
+      },
+      {
+        "case": "TCP 23",
+        "expected": "SIG-CRED-002",
+        "observed": [
+          "SIG-CRED-002"
+        ],
+        "result": "tp",
+        "packets": 1,
+        "failures": {}
+      },
+      {
+        "case": "TCP 443",
+        "expected": null,
+        "observed": [],
+        "result": "tn",
+        "packets": 1,
+        "failures": {}
+      },
+      {
+        "case": "UDP 192.0.2.77",
+        "expected": "detector:threat_intel",
+        "observed": [
+          "detector:threat_intel"
+        ],
+        "result": "tp",
+        "packets": 1,
+        "failures": {}
+      },
+      {
+        "case": "UDP 192.0.2.78",
+        "expected": null,
+        "observed": [],
+        "result": "tn",
+        "packets": 1,
+        "failures": {}
+      },
+      {
+        "case": "dns.cap",
+        "expected": null,
+        "observed": [],
+        "result": "tn",
+        "packets": 38,
+        "failures": {}
+      },
+      {
+        "case": "http.cap",
+        "expected": null,
+        "observed": [],
+        "result": "tn",
+        "packets": 43,
+        "failures": {}
+      },
+      {
+        "case": "v6-http.cap",
+        "expected": null,
+        "observed": [],
+        "result": "tn",
+        "packets": 55,
+        "failures": {}
+      }
+    ]
+  },
+  "load": {
+    "seconds": 180.02,
+    "packets": 1170944,
+    "packets_per_second": 6505,
+    "ten_second_pps": [
+      7016,
+      6796,
+      6750,
+      6744,
+      6690,
+      6630,
+      6617,
+      6590,
+      6536,
+      6543,
+      6535,
+      6487,
+      6324,
+      6357,
+      6034,
+      6181,
+      6117
+    ],
+    "emitted": 36592,
+    "stored": 36592,
+    "expected_intel": 36592,
+    "stored_intel": 36592,
+    "sqlite_integrity": "ok",
+    "failures": {},
+    "dropped": 0,
+    "peak_rss_mib": 110.1
+  }
+}

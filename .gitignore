@@ -36,4 +36,6 @@ sslkeys*.log
 *.db
 *.db-wal
 *.db-shm
+*.db.pending
+*.sqlite.pending
 *.mmdb

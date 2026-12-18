@@ -78,6 +78,12 @@ struct Status {
             title = "Capture off"
             detail = "Run: sudo pynids daemon install"
             count = nil
+        } else if s.degraded == true && s.attention == 0 && flagged == 0 {
+            symbol = "exclamationmark.triangle"
+            color = Palette.warning
+            title = "Monitoring degraded"
+            detail = "Check sensor status in the dashboard"
+            count = nil
         } else if s.attention == 0 && flagged > 0 {
             symbol = Level.warning.symbol
             color = Palette.serious
@@ -105,6 +111,19 @@ struct Status {
 
 // MARK: - Building blocks
 
+struct RestartLink: View {
+    var body: some View {
+        Link(destination: URL(string: "pynids://restart")!) {
+            Image(systemName: "arrow.clockwise.circle")
+                .font(.system(size: 15, weight: .medium))
+                .frame(width: 24, height: 20)
+                .contentShape(Rectangle())
+        }
+        .accessibilityLabel("Restart PyNIDS with the latest local app and widget")
+        .help("Restart PyNIDS from the local checkout")
+    }
+}
+
 struct Header: View {
     let status: Status
 
@@ -115,6 +134,7 @@ struct Header: View {
                 .font(.system(size: 13, weight: .semibold))
             Text("PyNIDS").font(.system(size: 13, weight: .semibold))
             Spacer(minLength: 4)
+            RestartLink()
         }
     }
 }
@@ -422,6 +442,8 @@ struct OfflineView: View {
             HStack(spacing: 5) {
                 Image(systemName: "shield.slash").foregroundStyle(.secondary)
                 Text("PyNIDS").font(.system(size: 13, weight: .semibold))
+                Spacer(minLength: 4)
+                RestartLink()
             }
             Spacer(minLength: 0)
             Text("Not running").font(.system(size: 15, weight: .semibold))

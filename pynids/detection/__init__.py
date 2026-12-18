@@ -1,5 +1,6 @@
 """Detection engine modules."""
 from .base import BaseDetector
+from .heartbeat import HeartbeatDetector
 from .signature import SignatureDetector
 from .anomaly import AnomalyDetector
 from .behavioral import (
@@ -21,6 +22,7 @@ from .stealth import (
 
 __all__ = [
     "BaseDetector",
+    "HeartbeatDetector",
     "SignatureDetector",
     "AnomalyDetector",
     "DnsTunnelingDetector",

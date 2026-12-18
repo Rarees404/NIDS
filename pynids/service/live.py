@@ -44,6 +44,7 @@ class LiveState(BaseOutput):
         self.mitre_counts: Counter = Counter()
         self._detections: Dict[str, Dict[str, Any]] = {}   # rule id / detector → stats
         self._sources: "OrderedDict[str, Dict[str, Any]]" = OrderedDict()  # offending IP → stats
+        self._callbacks: OrderedDict = OrderedDict()
 
         # (unix_second, packets, bytes) — for the live throughput sparkline
         self._rate: Deque[List[float]] = deque(maxlen=_RATE_SECONDS)
@@ -78,6 +79,8 @@ class LiveState(BaseOutput):
             self._bucket(now)["bytes"] += size
 
             direction = ctx.get("direction")
+            if self._callbacks and meta.get("payload_bytes") and not meta.get("tcp_retransmit"):
+                self._observe_callback(meta, ctx, now)
             if direction not in ("outbound", "inbound", "transit"):
                 return
             remote = ctx.get("remote_ip")
@@ -124,6 +127,48 @@ class LiveState(BaseOutput):
                 if ctx.get(key) is not None:
                     r[key] = ctx[key]
 
+    def _observe_callback(self, meta, ctx, now):
+        # Count subsequent data for the exact program, client and service.
+        # These are observations only. Never turn a later packet into an alert.
+        owner = ctx.get("exe") or ctx.get("app")
+        for inbound in (False, True):
+            local, remote = ("dst", "src") if inbound else ("src", "dst")
+            key = (owner, meta.get(local+"_ip"), meta.get(remote+"_ip"),
+                   meta.get(remote+"_port"), meta.get("protocol"))
+            row = self._callbacks.get(key)
+            if row is not None:
+                row["last_data"] = now
+                row["bytes_in" if inbound else "bytes_out"] += len(meta["payload_bytes"])
+                break
+
+    def _track_callback(self, alert: Alert):
+        correlated = alert.rule_id == "HOST-C2-LIKELY"
+        if not (alert.dst_ip and (correlated or "beaconing" in alert.tags)):
+            return
+        ctx = alert.context
+        owner = ctx.get("exe") or ctx.get("app")
+        key = (owner, alert.src_ip, alert.dst_ip, alert.dst_port, alert.protocol)
+        row = self._callbacks.get(key)
+        if row is None:
+            row = self._callbacks[key] = dict(
+                app=ctx.get("app"), client=alert.src_ip, server=alert.dst_ip,
+                port=alert.dst_port, protocol=alert.protocol, first_alert=alert.timestamp,
+                last_data=None, bytes_in=0, bytes_out=0, count=0, correlated=False,
+                severity=alert.severity.value, alert_id=alert.alert_id,
+            )
+            if len(self._callbacks) > 256:
+                self._callbacks.popitem(last=False)
+        self._callbacks.move_to_end(key)
+        row["count"] += 1
+        row["last_alert"] = alert.timestamp
+        if alert.severity >= Severity(row["severity"]):
+            row.update(severity=alert.severity.value, alert_id=alert.alert_id)
+        if correlated:
+            row["correlated"] = True
+        else:
+            row["period"] = alert.evidence.get("period_seconds") or alert.evidence.get("mean_interval_seconds")
+            row["pattern"] = "One TCP connection" if "heartbeat" in alert.tags else "Repeated connections"
+
     def _bucket(self, now: float) -> Dict[str, int]:
         minute = int(now // 60) * 60
         bucket = self._timeline.get(minute)
@@ -147,6 +192,7 @@ class LiveState(BaseOutput):
             self.kind_counts[d["kind"]] += 1
             self.severity_counts[alert.severity.value] += 1
             self.recent.append(d)
+            self._track_callback(alert)
             self._count_detection(alert, d)
             bucket = self._bucket(alert.timestamp)
             bucket["events"] += 1
@@ -215,6 +261,7 @@ class LiveState(BaseOutput):
         with self._lock:
             mitre = dict(self.mitre_counts)
             dets = [dict(v) for v in self._detections.values()]
+            callbacks = [dict(row) for row in self._callbacks.values()]
             sources = [{**{k: v for k, v in s.items() if k != "detections"},
                         "detections": sorted(s["detections"])} for s in self._sources.values()]
         techniques = []
@@ -233,6 +280,7 @@ class LiveState(BaseOutput):
             "tactic_order": list(TACTICS),
             "techniques": techniques,
             "detections": sorted(dets, key=lambda x: -x["count"]),
+            "callbacks": sorted(callbacks, key=lambda x: (-Severity(x["severity"]).numeric, -x["last_alert"])),
             "sources": sorted(sources, key=lambda s: (-Severity(s["worst"]).numeric, -s["count"]))[:100],
         }
 
@@ -385,8 +433,9 @@ def _brief(alert: Dict[str, Any]) -> Dict[str, Any]:
     ev = alert.get("evidence") or {}
     # The one thing the alert is *about*, for compact UIs (widget, menu bar).
     subject = (
-        ctx.get("remote_host") or ev.get("host") or ev.get("resolver") or ev.get("sni")
-        or ev.get("leaked_ip") or ev.get("query_name") or alert.get("dst_ip") or alert.get("src_ip")
+        ev.get("resolved_ip") or ev.get("cname_target") or ev.get("query_name")
+        or ev.get("host") or ev.get("sni") or ctx.get("remote_host") or ev.get("resolver")
+        or ev.get("leaked_ip") or alert.get("dst_ip") or alert.get("src_ip")
     )
     if alert.get("kind") == "localhost" and alert.get("dst_port"):
         subject = f"{alert.get('dst_ip')}:{alert.get('dst_port')}"

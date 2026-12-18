@@ -105,6 +105,7 @@ import yaml
 from .base import BaseDetector
 from ..alerts.model import Alert, AlertType, Severity
 from ..flow.tracker import Flow
+from ..health import FailureCounts
 from ..protocols.stealth import classify_ip
 
 logger = logging.getLogger(__name__)
@@ -130,9 +131,10 @@ _FLAG_FIN, _FLAG_SYN, _FLAG_RST, _FLAG_PSH, _FLAG_ACK, _FLAG_URG = 0x01, 0x02, 0
 def load_rules(path: str) -> List[Dict[str, Any]]:
     """Load and return a list of rule dicts from *path*."""
     with open(path, "r", encoding="utf-8") as f:
-        data = yaml.safe_load(f) or {}
-    rules = data.get("rules", []) if isinstance(data, dict) else []
-    return rules if isinstance(rules, list) else []
+        data = yaml.safe_load(f)
+    if not isinstance(data, dict) or not isinstance(data.get("rules"), list):
+        raise RuleError("expected a top-level 'rules' list")
+    return data["rules"]
 
 
 # ---------------------------------------------------------------------------
@@ -343,7 +345,7 @@ class RuleError(ValueError):
 class _Packet:
     """One packet under evaluation; decodes the payload to text at most once."""
 
-    __slots__ = ("meta", "layer7", "flow", "_payload_text", "_packet_text", "window")
+    __slots__ = ("meta", "layer7", "flow", "_payload_text", "_packet_text", "_lower", "window")
 
     def __init__(self, meta: dict, layer7: dict, flow: Optional[Flow],
                  window: Optional[bytes] = None) -> None:
@@ -355,6 +357,18 @@ class _Packet:
         self.window = window
         self._payload_text: Optional[str] = None
         self._packet_text: Optional[str] = None
+        self._lower = None
+
+    def may_contain(self, literal: bytes) -> bool:
+        # A Latin-1 decoded byte cannot be a non-ASCII Unicode variant
+        # of an ASCII letter (such as the Kelvin sign). Other inputs
+        # bypass this fast path and always get the full regex check.
+        if self._lower is None:
+            data = self.payload()
+            if not isinstance(data, (bytes, bytearray)):
+                return True
+            self._lower = data.lower()
+        return literal in self._lower
 
     def payload(self) -> bytes:
         """The bytes searched by ``contains`` / ``regex``."""
@@ -394,6 +408,28 @@ def _needs_data(field: str) -> bool:
         field.startswith("layer7.") and not field.startswith("layer7.context"))
 
 
+def _required_literal(pattern) -> bytes:
+    """Find a mandatory ASCII run. Never descend into repeats, branches or assertions."""
+    try:
+        # CPython has no public regex syntax tree. The optimization is optional.
+        try:
+            from re import _parser as parser
+        except ImportError:  # Python 3.9/3.10
+            import sre_parse as parser
+        longest = bytearray()
+        run = bytearray()
+        for opcode, arg in parser.parse(pattern.pattern, pattern.flags):
+            if opcode == parser.LITERAL and arg < 128:
+                run.append(arg)
+                if len(run) > len(longest):
+                    longest = run
+            else:
+                run = bytearray()
+        return bytes(longest).lower() if len(longest) >= 2 else b""
+    except (ImportError, AttributeError, TypeError, ValueError, re.error):
+        return b""
+
+
 def _compile_leaf(field: Any, op: Any, value: Any) -> Predicate:
     if not isinstance(field, str) or not field:
         raise RuleError(f"condition has no field name: {field!r}")
@@ -405,8 +441,11 @@ def _compile_leaf(field: Any, op: Any, value: Any) -> Predicate:
             pattern = re.compile(str(value), re.IGNORECASE)
         except re.error as exc:
             raise RuleError(f"invalid regex on {field!r}: {exc}") from None
+        literal = _required_literal(pattern) if field == "payload_bytes" else b""
 
         def _regex(pkt: _Packet) -> bool:
+            if literal and not pkt.may_contain(literal):
+                return False
             text = pkt.text(field)
             return text is not None and pattern.search(text) is not None
         return _regex
@@ -454,6 +493,8 @@ def _compile_leaf(field: Any, op: Any, value: Any) -> Predicate:
 def _compile_node(node: Any) -> Predicate:
     if not isinstance(node, dict) or not node:
         raise RuleError(f"condition must be a mapping, got {type(node).__name__}")
+    if {"all", "any", "not"}.intersection(node) and len(node) != 1:
+        raise RuleError("a logical condition must contain only one of 'all', 'any' or 'not'")
     if "all" in node or "any" in node:
         key = "all" if "all" in node else "any"
         children = node[key]
@@ -467,7 +508,13 @@ def _compile_node(node: Any) -> Predicate:
         inner = _compile_node(node["not"])
         return lambda pkt: not inner(pkt)
     if "field" in node:
+        if set(node) - {"field", "op", "value"}:
+            raise RuleError(f"unexpected condition key on field {node['field']!r}")
+        if node.get("op") != "exists" and "value" not in node:
+            raise RuleError(f"missing value on field {node['field']!r}")
         return _compile_leaf(node["field"], node.get("op", "eq"), node.get("value"))
+    if "op" in node or "value" in node:
+        raise RuleError("condition missing 'field'")
     leaves = [_compile_leaf(k, "eq", v) for k, v in node.items()]
     return lambda pkt: all(p(pkt) for p in leaves)
 
@@ -588,7 +635,7 @@ class CompiledRule:
         self.count, self.window, self.track_by = 0, 0.0, "src_ip"
         thresh = rule.get("threshold")
         if thresh is not None:
-            if not isinstance(thresh, dict):
+            if not isinstance(thresh, dict) or set(thresh) - {"count", "seconds", "track_by"}:
                 raise RuleError("'threshold' must be a mapping with count / seconds")
             try:
                 self.count = int(thresh.get("count", 1))
@@ -633,9 +680,17 @@ def compile_rules(rules: Iterable[Any]) -> Tuple[List[CompiledRule], List[str]]:
         label = rule.get("id", f"#{index}") if isinstance(rule, dict) else f"#{index}"
         if isinstance(rule, dict) and rule.get("enabled", True) is False:
             continue
-        # Legacy ``when:`` rules are only served by evaluate_packet().
+        # Older files (including sample_rules.yaml) use a flat 'when' mapping.
         if isinstance(rule, dict) and "match" not in rule and "when" in rule:
-            continue
+            when = rule["when"]
+            if not isinstance(when, dict) or not when:
+                problems.append(f"Rule {label}: 'when' needs a non-empty mapping")
+                continue
+            rule = {**rule, "match": {"all": [
+                {"field": "payload_bytes", "op": "contains", "value": v}
+                if k == "payload_contains" else {"field": k, "op": "eq", "value": v}
+                for k, v in when.items()
+            ]}}
         try:
             item = CompiledRule(rule)
         except RuleError as exc:
@@ -660,12 +715,16 @@ def validate_rules(rules: Iterable[Any]) -> List[str]:
         if not isinstance(rule, dict):
             continue
         label = rule.get("id", f"#{index}")
-        if "id" not in rule:
+        if not isinstance(rule.get("id"), (str, int)) or not str(rule["id"]).strip():
             problems.append(f"Rule #{index}: missing 'id'")
+        if "enabled" in rule and not isinstance(rule["enabled"], bool):
+            problems.append(f"Rule {label}: 'enabled' must be true or false")
+        if "tags" in rule and not isinstance(rule["tags"], list):
+            problems.append(f"Rule {label}: 'tags' must be a list")
         if "match" not in rule and "when" not in rule:
             if not any(p.startswith(f"Rule {label}:") for p in problems):
                 problems.append(f"Rule {label}: missing 'match'")
-        unknown = sorted(set(rule) - _RULE_KEYS)
+        unknown = sorted(str(k) for k in set(rule) - _RULE_KEYS)
         if unknown:
             problems.append(f"Rule {label}: unknown key(s) {', '.join(unknown)}")
     return problems
@@ -688,7 +747,8 @@ class SignatureDetector(BaseDetector):
         rules: List of rule dictionaries (as returned by :func:`load_rules`).
     """
 
-    def __init__(self, rules: List[Dict[str, Any]]) -> None:
+    def __init__(self, rules: List[Dict[str, Any]], failures: Optional[FailureCounts] = None) -> None:
+        self._failures = failures
         self._rules: List[Dict[str, Any]] = []
         self._compiled: List[CompiledRule] = []
         self.problems: List[str] = []
@@ -786,6 +846,8 @@ class SignatureDetector(BaseDetector):
                     hit = joined
                 alert = self._fire(rule, hit)
             except Exception as exc:  # noqa: BLE001 — one rule must not stop the others
+                if self._failures is not None:
+                    self._failures.record("signature evaluation")
                 logger.error("Rule %r raised: %s", rule.rule_id, exc)
                 continue
             if alert is not None:

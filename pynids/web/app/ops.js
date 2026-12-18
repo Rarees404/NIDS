@@ -64,6 +64,12 @@ function alertExtras(a) {
   const out = [];
   const ctx = a.context || {}, ev = a.evidence || {};
   const f = ctx.flow;
+  if (Array.isArray(ev.supporting_alerts) && ev.supporting_alerts.length) {
+    out.push(el("h4", { text: "Supporting alerts" }),
+      el("div", { class: "chips" }, ev.supporting_alerts.map((s) =>
+        el("button", { class: "chip", onclick: () => openAlertById(s.alert_id, { push: true }) },
+          fmtTime(s.time) + " · " + s.detection))));
+  }
   if (f && typeof f === "object") {
     out.push(el("h4", { text: "Connection state" }), kvList([
       ["Outcome", flowStateChip(f.outcome)],
@@ -87,7 +93,7 @@ function alertExtras(a) {
       el("table", { class: "minitable" }, el("tbody", {}, ev.chain.map((c) => el("tr", {},
         el("td", { class: "mono muted", text: fmtTime(c.time) }),
         el("td", {}, sevBadge(c.severity)),
-        el("td", {}, el("div", { text: c.message }), el("div", { class: "sub2", text: [c.detection, c.mitre].filter(Boolean).join(" · ") })))))));
+        el("td", {}, c.alert_id ? el("button", { class: "link", onclick: () => openAlertById(c.alert_id, { push: true }) }, c.message) : el("div", { text: c.message }), el("div", { class: "sub2", text: [c.detection, c.mitre].filter(Boolean).join(" · ") })))))));
   }
   if (Array.isArray(ev.sample_names) && ev.sample_names.length) {
     out.push(el("h4", { text: "Names that failed to resolve" }),
@@ -104,7 +110,7 @@ function alertExtras(a) {
   if (a.rule_id) pivots.push(el("button", { class: "btn", onclick: () => pivotEvents({ rule: a.rule_id }) }, "Same rule"));
   if (a.mitre_technique) pivots.push(el("button", { class: "btn", onclick: () => pivotEvents({ mitre: a.mitre_technique }) }, "Same technique"));
   if (a.flow_id) pivots.push(el("button", { class: "btn", onclick: () => { closeDrawer(); OPS.flowQ = remote || a.dst_ip || ""; go("flows"); } }, "Show in Flows"));
-  pivots.push(el("button", { class: "btn", onclick: () => copyText(JSON.stringify(a, (k, v) => (k === "about" ? undefined : v), 2), "alert JSON") }, "Copy JSON"));
+  pivots.push(el("button", { class: "btn", onclick: () => copyText(JSON.stringify(a, null, 2), "alert JSON") }, "Copy JSON"));
   out.push(el("h4", { text: "Pivot" }), el("div", { class: "actions", style: "margin-top:0" }, pivots));
   if (typeof alertIncidentExtras === "function") out.unshift(...alertIncidentExtras(a));
   return out;
@@ -121,6 +127,10 @@ function detectionsRoot() {
       el("div", { class: "right" }, el("button", { class: "btn", onclick: () => loadDetections() }, icon("i-refresh"), "Refresh"))),
     el("div", { class: "grid kpis", id: "detKpis", style: "grid-template-columns:repeat(auto-fit,minmax(170px,1fr))" }),
     typeof incidentsCard === "function" ? incidentsCard() : null,
+    el("div", { class: "grid row-1" }, el("div", { class: "card" },
+      el("div", { class: "card-head" }, el("h2", { text: "Recurring connections" }),
+        el("span", { class: "sub", text: "Data counts show subsequent traffic to the same service this session. A regular interval alone can be normal." })),
+      el("div", { class: "card-body table-wrap", id: "detCallbacks" }))),
     el("div", { class: "grid row-1" }, el("div", { class: "card" },
       el("div", { class: "card-head" }, el("h2", { text: "ATT&CK tactics" }), el("span", { class: "sub", text: "kill-chain order · alerts per tactic · click a tactic to see its incidents and alerts" })),
       el("div", { class: "card-body" }, el("div", { class: "tactics", id: "detTactics" })))),
@@ -167,6 +177,22 @@ function renderDetections() {
     opsTile("Techniques", (d.techniques || []).length, `${(d.tactics || []).filter((t) => t.tactic !== "Other").length} ATT&CK tactics touched`),
     opsTile("Offending addresses", (d.sources || []).length, "behind threat and attack alerts"),
     opsTile("Rules loaded", activeRules, `${((OPS.rules && OPS.rules.detectors) || []).length} detectors running`));
+
+  const callbacks = d.callbacks || [];
+  $("detCallbacks").replaceChildren(callbacks.length ? table(
+    ["Priority", "Program / client", "Server", "Pattern", "Interval", "Data since first alert", "Last data", "Evidence"],
+    callbacks.map((x) => el("tr", {},
+      el("td", {}, sevBadge(x.severity)),
+      el("td", {}, el("div", { text: x.app || "Unattributed" }), x.client ? ipLink(x.client) : null),
+      el("td", {}, ipLink(x.server), el("div", { class: "sub2", text: [x.port, x.protocol].filter(Boolean).join(" / ") })),
+      el("td", {}, el("div", { text: x.pattern || "Multiple signals" }),
+        x.correlated ? el("div", { class: "sub2", text: "Likely command and control" }) : null),
+      el("td", { text: x.period ? x.period + " s" : "—" }),
+      el("td", { text: fmtBytes(x.bytes_out) + " sent · " + fmtBytes(x.bytes_in) + " received" }),
+      el("td", { text: x.last_data ? fmtAgo(x.last_data) : "None seen" }),
+      el("td", {}, el("button", { class: "link", onclick: () => openAlertById(x.alert_id) }, "Review"),
+        el("div", { class: "sub2", text: fmtAgo(x.last_alert) })))))
+    : emptyBox("No regular check-ins or likely command-and-control alerts this session."));
 
   // Tactic strip: all tactics in kill-chain order, the ones with alerts lit.
   const byTactic = new Map((d.tactics || []).map((t) => [t.tactic, t.count]));
@@ -226,7 +252,9 @@ function renderRules() {
   const files = (r.files || []).map((f) => f.split("/").pop()).join(" + ");
   $("rulesSub").textContent = all.length ? `${all.filter((x) => x.status === "active").length} active of ${all.length}${files ? " · " + files : ""}` : "no rules loaded";
   const parts = [];
-  if ((r.problems || []).length) parts.push(el("div", { class: "problems", role: "alert" }, el("b", { text: `${r.problems.length} rule${r.problems.length > 1 ? "s" : ""} could not be loaded` }), r.problems.slice(0, 8).map((p) => el("div", { text: p }))));
+  if ((r.problems || []).length) parts.push(el("div", { class: "problems", role: "alert" },
+    el("b", { text: r.reload_rejected ? "Reload rejected. The previous rules are still active." : "Some rules failed to load." }),
+    r.problems.slice(0, 8).map((p) => el("div", { text: p }))));
   parts.push(rows.length ? table(["Rule", "Severity", "What it detects", "ATT&CK", "Threshold", { label: "Hits", num: true }, "Last hit", "Status"],
     rows.map((x) => el("tr", {},
       el("td", { class: "mono", text: x.id }),

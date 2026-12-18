@@ -477,7 +477,9 @@ a.ext::after { content: " ↗"; }
     <div class="grid row-2">
       <div class="card">
         <div class="card-head"><h2>Throughput</h2><span class="sub">last 60 seconds, all interfaces</span></div>
-        <div class="card-body"><div class="chart" id="rateChart"></div></div>
+        <div class="card-body"><div class="chart" id="rateChart"></div>
+          <details class="datatable"><summary>Capture and reassembly</summary><div id="captureStats"></div></details>
+        </div>
       </div>
       <div class="card">
         <div class="card-head">
@@ -655,6 +657,11 @@ a.ext::after { content: " ↗"; }
   <div class="drawer-body" id="drawerBody"></div>
 </aside>
 <div class="toast" id="toast" role="status"></div>
+<aside id="liveNotice" class="live-notice" aria-label="New alerts" hidden>
+  <div role="status" id="noticeText"></div>
+  <button class="btn primary" id="noticeInvestigate">Investigate</button>
+  <button class="btn" aria-label="Dismiss notification" id="noticeDismiss">Dismiss</button>
+</aside>
 
 <script src="/static/d3-array.min.js"></script>
 <script src="/static/d3-geo.min.js"></script>
@@ -870,11 +877,15 @@ function renderStatus(s) {
     running: ["live", "Monitoring " + ifaces],
     "needs-root": ["bad", "Capture needs root"], paused: ["warn", "Detection paused"], starting: ["warn", "Starting…"], idle: ["warn", "Idle (no capture)"], stopping: ["warn", "Stopping…"],
   };
-  const [cls, label] = map[st.state] || ["warn", st.state || "Unknown"];
+  const warnings = st.warnings || [];
+  const [cls, label] = st.state === "running" && warnings.length
+    ? ["warn", "Monitoring degraded"]
+    : map[st.state] || ["warn", st.state || "Unknown"];
   dot.className = "dot " + cls;
   txt.textContent = label + (st.uptime != null ? " · up " + fmtDuration(st.uptime) : "");
   $("ver").textContent = st.version ? "v" + st.version : "";
   $("notifyBtn").setAttribute("aria-pressed", String(!!st.notifications));
+  if (!st.notifications || st.paused) dismissNotice();
   renderUpdate(st.update, st.version);
 
   const banner = $("banner");
@@ -884,11 +895,29 @@ function renderStatus(s) {
       el("b", { text: "Packet capture needs root. " }),
       "Install the background service with ", el("code", { text: "sudo pynids daemon install" }),
       " or run ", el("code", { text: "sudo pynids daemon run" }), "."));
-    banner.classList.add("show");
-  } else if (st.capture_errors && st.capture_errors.length && st.state !== "running") {
-    banner.append(icon("i-warn"), el("div", { text: st.capture_errors[st.capture_errors.length - 1] }));
-    banner.classList.add("show");
-  } else banner.classList.remove("show");
+  }
+  if (warnings.length) {
+    banner.append(icon("i-warn"), el("div", {}, warnings.map(text => el("div", { text }))));
+  }
+  banner.classList.toggle("show", banner.childElementCount > 0);
+  const capture = Object.entries(st.kernel || {}).map(([iface, row]) => [
+    iface + " · " + row.backend, row.backend === "unavailable" ? "No counters" :
+      fmtNum(row.received) + " received · " + fmtNum(row.dropped) + " dropped" +
+      (row.received ? " (" + (100 * row.dropped / row.received).toFixed(3) + "%)" : "") +
+      (row.buffer_size ? " · " + fmtBytes(row.buffer_size) + " buffer" : "") +
+      (row.queue_peak != null ? " · " + fmtNum(row.queue_depth) + " queued, peak " + fmtNum(row.queue_peak) : "")
+  ]);
+  const re = st.reassembly || {};
+  const counts = st.failure_counts || {}, limits = re.tcp_limits || {};
+  capture.push(["Queue drops", fmtNum(counts["capture queue drops"] || 0)],
+               ["IP datagrams completed", fmtNum(re.ip_completed || 0)],
+               ["TCP gaps filled", fmtNum(re.tcp_reordered || 0)],
+               ["TCP gaps abandoned", fmtNum(counts["TCP gaps abandoned"] || 0)],
+               ["TCP limits reached", fmtNum(limits.distance || 0) + " window · " +
+                 fmtNum(limits.ranges || 0) + " range count · " + fmtNum(limits.memory || 0) + " memory"],
+               ["Retransmissions", fmtNum(re.tcp_retransmits || 0)],
+               ["Waiting for missing bytes", fmtBytes((re.ip_buffered_bytes || 0) + (re.tcp_buffered_bytes || 0))]);
+  $("captureStats").replaceChildren(kvList(capture));
 }
 
 // ---------------------------------------------------------------- KPIs
@@ -1152,7 +1181,12 @@ function go(route, opts = {}) {
   if (tab === "network") { renderMap(); loadDevices(); }
   if (tab === "connections") loadConnections();
   if (tab === "apps") loadApps();
-  if (tab === "events") renderEvents();
+  if (tab === "events") {
+    renderEvents();
+    if (arg && /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(arg)) {
+      openAlertById(arg, { route: hash });
+    }
+  }
   if (tab === "detections" && typeof detectionsShow === "function") detectionsShow();
   if (tab === "flows" && typeof flowsShow === "function") flowsShow();
   if (tab === "protection") { loadBlocks(); loadAllowlist(); loadLaunchItems(); loadIntel().catch(() => {}); }
@@ -1164,6 +1198,7 @@ function go(route, opts = {}) {
 }
 function onLocationChange() {
   if (location.hash === shownHash) return;  // popstate and hashchange both fire for one step
+  if (isOpen()) closeDrawer(false);
   go(location.hash.slice(1), { noscroll: true, fromHistory: true });
 }
 addEventListener("popstate", onLocationChange);
@@ -1227,7 +1262,7 @@ function table(headers, rows, opts = {}) {
 function emptyBox(text) { return el("div", { class: "empty", text }); }
 function subjectOf(a) {
   const ctx = a.context || {}, ev = a.evidence || {};
-  return ctx.remote_host || ev.host || ev.sni || ev.query_name || ev.leaked_ip || ctx.remote_ip || a.dst_ip || a.src_ip || "";
+  return ev.resolved_ip || ev.cname_target || ev.query_name || ev.sni || ev.host || ev.indicator || ctx.remote_host || ev.leaked_ip || ctx.remote_ip || a.dst_ip || a.src_ip || "";
 }
 
 // ---------------------------------------------------------------- drawer (stack: alert → IP → program …)
@@ -1248,7 +1283,8 @@ function paintDrawer() {
   $("drawerBody").scrollTop = 0;
   $("drawerClose").focus();
 }
-function closeDrawer() {
+function closeDrawer(resetRoute = true) {
+  if (resetRoute && location.hash.startsWith("#events/")) setRoute("events", { replace: true });
   drawerStack.length = 0; state.openAlert = null;
   $("drawer").classList.remove("show"); $("drawer").setAttribute("aria-hidden", "true"); $("scrim").classList.remove("show");
 }
@@ -1311,7 +1347,9 @@ function claudeAnswer(r) {
 // ---------------------------------------------------------------- alert drawer
 function blockableIp(a) {
   const ctx = a.context || {};
-  return ctx.remote_ip || (ctx.direction === "inbound" ? a.src_ip : a.dst_ip) || a.src_ip;
+  if ((a.tags || []).includes("dns") || a.evidence?.query_name || [53, 853].includes(a.dst_port)
+      || [53, 853].includes(a.src_port) || a.alert_type === "correlation") return null;
+  return ctx.remote_ip || (ctx.direction === "inbound" ? a.src_ip : a.dst_ip);
 }
 function guideBox(g) {
   if (!g) return el("div");
@@ -1328,18 +1366,21 @@ function guideBox(g) {
   return box;
 }
 async function blockIp(ip, reason, alertId) {
-  if (!confirm(`Block all traffic to and from ${ip} for 1 hour?`)) return;
-  try { await api("/api/blocks", { method: "POST", body: JSON.stringify({ ip, reason, ttl: 3600, alert_id: alertId }) }); toast("Blocked " + ip); loadBlocks(); }
+  if (!confirm(state.summary?.status?.dry_run ? `Simulate blocking ${ip} for 1 hour?` : `Block all traffic to and from ${ip} for 1 hour?`)) return;
+  try { const result = await api("/api/blocks", { method: "POST", body: JSON.stringify({ ip, reason, ttl: 3600, alert_id: alertId }) }); toast((result.simulated ? "Simulated block of " : "Blocked ") + ip); loadBlocks(); }
   catch (e) { toast(e.message); }
 }
 function expectMenu(a) {
-  const ctx = a.context || {}, kind = a.kind, host = ctx.remote_host || (a.evidence || {}).host || (a.evidence || {}).sni;
+  const ctx = a.context || {}, kind = a.kind, ev = a.evidence || {};
+  const dns = kind === "threat" && (a.tags || []).includes("dns") && ev.query_name;
+  const host = dns || ctx.remote_host || ev.host || ev.sni;
   const label = KIND_LABELS[kind] || kind;
   const options = [];
   if (ctx.app && host) options.push([`${ctx.app} → ${host}`, `${label} alerts for this app and host`, { kind, app: ctx.app, host }]);
   if (ctx.app && !["threat", "attack"].includes(kind)) options.push([`All ${label.toLowerCase()} from ${ctx.app}`, "any host", { kind, app: ctx.app }]);
   if (host && !["threat"].includes(kind)) options.push([`${label} involving ${host}`, "any app, includes subdomains", { kind, host }]);
-  if (a.rule_id && ctx.app) options.push([`Rule ${a.rule_id} for ${ctx.app}`, "this detector, this app", { rule_id: a.rule_id, app: ctx.app }]);
+  if (dns && !ctx.app) options.push([`DNS lookups for ${dns}`, "this name and subdomains", { kind, host: dns }]);
+  if (!dns && a.rule_id && ctx.app) options.push([`Rule ${a.rule_id} for ${ctx.app}`, "this detector, this app", { rule_id: a.rule_id, app: ctx.app }]);
   if (!options.length && ctx.remote_ip) options.push([`${label} involving ${ctx.remote_ip}`, "this IP only", { kind, ip: ctx.remote_ip }]);
   const list = el("div", { class: "menu-list", role: "menu" });
   const btn = el("button", { class: "btn", "aria-haspopup": "true", disabled: !options.length }, "Mark as expected ▾");
@@ -1358,6 +1399,37 @@ function similarAlerts(a) {
   const key = groupKey(a);
   return state.alerts.filter((x) => x.alert_id !== a.alert_id && groupKey(x) === key);
 }
+async function exportAlert(a) {
+  try {
+    const bundle = await api("/api/alerts/" + encodeURIComponent(a.alert_id) + "?bundle=1");
+    if (!bundle?.alert) throw new Error("Could not retrieve the full alert");
+    const url = URL.createObjectURL(new Blob([JSON.stringify(bundle, null, 2)], { type: "application/json" }));
+    const link = el("a", { href: url, download: "pynids-" + a.alert_id + ".json" });
+    document.body.append(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 30000);
+  } catch (e) { toast(e.message); }
+}
+function investigationCard(a) {
+  const r = a.context?.response, ev = a.evidence || {};
+  const labels = { blocked: "Auto-blocked", existing: "Already blocked", simulated: "Simulated block",
+    skipped: "No automatic block", failed: "Automatic block failed" };
+  return el("section", { class: "case-card", "aria-label": "Investigation" },
+    r ? el("div", { class: "case-decision", "data-status": r.status },
+      el("strong", { text: labels[r.status] || r.status }),
+      el("span", { text: [r.ip, r.reason, r.expires ? "Scheduled expiry " + new Date(r.expires * 1000).toLocaleString() : ""].filter(Boolean).join(" · ") }),
+      r.ip ? el("button", { class: "link", onclick: () => { closeDrawer(); go("protection"); } }, "Check current blocks") : null) : null,
+    ev.matched_indicator ? kvList([
+      ["Indicator", ev.matched_indicator], ["Resolved IP", ev.resolved_ip ? ipLink(ev.resolved_ip) : null],
+      ["Category", ev.category], ["Source", ev.feed], ["Feed updated", ev.feed_fetched ? new Date(ev.feed_fetched * 1000).toLocaleString() : null],
+    ]) : null,
+    el("div", { class: "case-tools" },
+      el("button", { class: "btn primary", onclick: () => exportAlert(a) }, icon("i-download"), "Download evidence"),
+      el("button", { class: "btn", onclick: () => copyText(location.origin + "/#events/" + encodeURIComponent(a.alert_id), "local alert link") }, "Copy local link"),
+      el("button", { class: "link mono", title: a.alert_id, onclick: () => copyText(a.alert_id, "alert ID") }, "ID " + a.alert_id.slice(0, 8))),
+    el("div", { class: "muted note", text: "JSON includes the full alert and linked evidence. Review paths, payloads and identifiers before sharing." }));
+}
 function openDrawer(a, push) {
   state.openAlert = a;
   const ctx = a.context || {};
@@ -1366,7 +1438,7 @@ function openDrawer(a, push) {
     head: [sevBadge(a.severity), " ", el("span", { class: "muted", style: "font-size:12px", text: (KIND_LABELS[a.kind] || a.kind) + " · " + new Date(a.timestamp * 1000).toLocaleString() })],
     body: () => {
       const aiBox = el("div", { class: "ai-box" });
-      const explainBtn = el("button", { class: "btn primary" }, icon("i-spark"), "Explain with Claude");
+      const explainBtn = el("button", { class: "btn" }, icon("i-spark"), "Explain with Claude");
       explainBtn.addEventListener("click", async () => {
         explainBtn.disabled = true; aiBox.classList.add("show");
         aiBox.replaceChildren(el("div", { style: "display:flex;gap:8px;align-items:center;color:var(--ink-2)" }, el("span", { class: "spinner" }), "Claude is analysing this alert with what PyNIDS knows about the program and server…"));
@@ -1374,12 +1446,13 @@ function openDrawer(a, push) {
         catch (e) { aiBox.replaceChildren(el("div", { text: e.message })); explainBtn.disabled = false; }
       });
       const ip = blockableIp(a);
-      const blockBtn = el("button", { class: "btn danger", disabled: !ip, onclick: () => blockIp(ip, a.message, a.alert_id) }, icon("i-ban"), "Block " + (ip || "IP"));
+      const blockBtn = el("button", { class: "btn danger", disabled: !ip, onclick: () => blockIp(ip, a.message, a.alert_id) }, icon("i-ban"), (state.summary?.status?.dry_run ? "Simulate block of " : "Block ") + (ip || "IP"));
       const remoteIp = ctx.remote_ip || ip;
       const similar = similarAlerts(a);
       return [
+        investigationCard(a),
         guideBox(a.about),
-        el("div", { class: "actions" }, explainBtn, blockBtn, expectMenu(a),
+        el("div", { class: "actions" }, explainBtn, ip && !ctx.response?.ip ? blockBtn : null, expectMenu(a),
           subjectOf(a) ? el("button", { class: "btn", onclick: () => { closeDrawer(); investigate(subjectOf(a)); } }, icon("i-search"), "Investigate") : null),
         aiBox,
         el("h4", { text: "Connection" }),
@@ -1393,6 +1466,9 @@ function openDrawer(a, push) {
           ["Network", ctx.org ? `${ctx.org}${ctx.asn ? " (AS" + ctx.asn + ")" : ""}` : null],
           ["Flow", `${a.src_ip || "?"}${a.src_port ? ":" + a.src_port : ""} → ${a.dst_ip || "?"}${a.dst_port ? ":" + a.dst_port : ""} ${a.protocol ? "(" + a.protocol.toUpperCase() + ")" : ""}`],
           ["Direction", ctx.direction],
+          ["Flow ID", a.flow_id],
+          ["Alert ID", a.alert_id],
+          ["Observed (UTC)", new Date(a.timestamp * 1000).toISOString()],
           ["Rule", a.rule_id],
           ["MITRE ATT&CK", typeof mitreLink === "function" ? mitreLink(a) : a.mitre_technique],
           ["Confidence", a.confidence != null ? Math.round(a.confidence * 100) + "%" : null],
@@ -1401,15 +1477,20 @@ function openDrawer(a, push) {
         ...(typeof alertExtras === "function" ? alertExtras(a) : []),
         similar.length ? el("div", { class: "section" }, el("h4", { text: `${similar.length} similar event${similar.length > 1 ? "s" : ""}` }),
           el("div", {}, similar.slice(0, 12).map((x) => el("div", { class: "muted", style: "font-size:12.5px;padding:2px 0" }, fmtTime(x.timestamp) + " · ", el("button", { class: "link", onclick: () => openDrawer(x, true) }, x.message.slice(0, 90)))))) : null,
-        el("details", { class: "datatable" }, el("summary", { text: "Raw evidence (JSON)" }), el("pre", { class: "json", text: JSON.stringify(a.evidence || {}, null, 2) })),
+        el("details", { class: "datatable" }, el("summary", { text: "Full alert (JSON)" }), el("pre", { class: "json", text: JSON.stringify(a, null, 2) })),
       ].filter(Boolean);
     },
   }, push);
 }
-async function openAlertById(id) {
+async function openAlertById(id, { route, push = false } = {}) {
   const local = state.alerts.find((a) => a.alert_id === id);
-  if (local) return openDrawer(local);
-  try { openDrawer(await api("/api/alerts/" + encodeURIComponent(id))); } catch (e) { toast(e.message); }
+  if (local) return openDrawer(local, push);
+  try {
+    const alert = await api("/api/alerts/" + encodeURIComponent(id));
+    if (!route || (location.hash === route && !isOpen())) openDrawer(alert, push);
+  } catch (e) {
+    toast(e.status === 404 ? "This alert is no longer available. Check the retention period." : e.message);
+  }
 }
 
 // ---------------------------------------------------------------- IP dossier
@@ -1823,7 +1904,29 @@ function renderEvents() {
   list.replaceChildren(...(items.length ? items.slice(0, 400).map(({ a, n }) => eventRow(a, false, n)) : [emptyBox("No events match these filters yet.")]));
 }
 let eventsTimer = null;
+let noticeAlert = null, noticeCount = 0;
+function dismissNotice() {
+  noticeAlert = null;
+  noticeCount = 0;
+  $("liveNotice").hidden = true;
+}
+$("noticeDismiss").addEventListener("click", dismissNotice);
+$("noticeInvestigate").addEventListener("click", () => {
+  const alert = noticeAlert;
+  dismissNotice();
+  if (alert) openDrawer(alert);
+});
 function onLiveAlert(a) {
+  const st = state.summary?.status || {};
+  const threshold = SEV_ORDER[String(st.notification_severity).toUpperCase()] || SEV_ORDER.HIGH;
+  if (st.notifications && !st.paused && SEV_ORDER[a.severity] >= threshold) {
+    noticeCount++;
+    if (!noticeAlert || SEV_ORDER[a.severity] >= SEV_ORDER[noticeAlert.severity]) noticeAlert = a;
+    $("noticeText").replaceChildren(sevBadge(noticeAlert.severity),
+      el("strong", { text: noticeCount === 1 ? "New alert" : noticeCount + " new alerts" }),
+      el("div", { text: noticeAlert.about?.summary || noticeAlert.message }));
+    $("liveNotice").hidden = false;
+  }
   state.alerts.unshift(a);
   if (state.alerts.length > 1500) state.alerts.length = 1500;
   if (state.range !== "live" || !alertMatches(a) || state.tab !== "events") return;
@@ -1879,18 +1982,20 @@ async function loadBlocks() {
   let blocks;
   try { blocks = await api("/api/blocks"); }
   catch (e) { host.replaceChildren(emptyBox(e.message)); $("blockAddBtn").disabled = true; return; }
-  $("blockSub").textContent = state.summary && state.summary.status && state.summary.status.auto_block ? "pf firewall · auto-block on" : "pf firewall · auto-block off";
+  const st = state.summary?.status || {};
+  $("blockSub").textContent = (st.dry_run ? "Simulation only" : "pf firewall") + (st.auto_block ? " · auto-block on" : " · auto-block off");
   if (!blocks.length) { host.replaceChildren(emptyBox("No IPs are blocked.")); return; }
   host.replaceChildren(table(["IP", "Reason", "Expires", ""], blocks.map((b) => el("tr", {},
     el("td", {}, ipLink(b.ip)),
-    el("td", {}, el("div", { text: b.reason }), el("div", { class: "muted", style: "font-size:12px", text: (b.source === "auto" ? "Auto-blocked " : "Blocked ") + fmtAgo(b.created) })),
+    el("td", {}, el("div", { text: b.reason }), el("div", { class: "muted", style: "font-size:12px", text: (b.simulated ? "Simulated " : b.source === "auto" ? "Auto-blocked " : "Blocked ") + fmtAgo(b.created) }),
+      b.alert_id ? el("button", { class: "link", onclick: () => openAlertById(b.alert_id) }, "Investigate alert") : null),
     el("td", { class: "muted", style: "white-space:nowrap", text: b.expires ? new Date(b.expires * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "never" }),
-    el("td", { class: "num" }, el("button", { class: "btn", onclick: async () => { try { await api("/api/blocks/" + encodeURIComponent(b.ip), { method: "DELETE" }); toast("Unblocked " + b.ip); loadBlocks(); } catch (e) { toast(e.message); } } }, "Unblock"))))));
+    el("td", { class: "num" }, el("button", { class: "btn", onclick: async () => { try { await api("/api/blocks/" + encodeURIComponent(b.ip), { method: "DELETE" }); toast((b.simulated ? "Removed simulation for " : "Unblocked ") + b.ip); loadBlocks(); } catch (e) { toast(e.message); } } }, b.simulated ? "Remove" : "Unblock"))))));
 }
 $("blockAddBtn").addEventListener("click", async () => {
   const ip = (prompt("IP address to block for 1 hour:") || "").trim();
   if (!ip) return;
-  try { await api("/api/blocks", { method: "POST", body: JSON.stringify({ ip, reason: "Blocked manually from the dashboard", ttl: 3600 }) }); toast("Blocked " + ip); loadBlocks(); }
+  try { const result = await api("/api/blocks", { method: "POST", body: JSON.stringify({ ip, reason: "Blocked manually from the dashboard", ttl: 3600 }) }); toast((result.simulated ? "Simulated block of " : "Blocked ") + ip); loadBlocks(); }
   catch (e) { toast(e.message); }
 });
 async function loadAllowlist() {
@@ -1930,8 +2035,11 @@ $("launchFlagged").addEventListener("change", renderLaunchItems);
 $("launchRefresh").addEventListener("click", () => loadLaunchItems(true));
 async function loadIntel() {
   const feeds = await api("/api/intel");
-  $("intelTable").replaceChildren(table(["Feed", { label: "Entries", num: true }, "Updated"], feeds.map((f) => el("tr", {},
+  $("intelTable").replaceChildren(table(["Feed", "Health", { label: "Entries", num: true }, "Updated"], feeds.map((f) => el("tr", {},
     el("td", {}, el("div", { class: "app-name", text: f.name }), el("div", { class: "muted", style: "font-size:12px", text: f.description })),
+    el("td", {}, el("span", { class: "chip" + (f.state === "fresh" && !f.refresh_failed ? "" : " flag bad"),
+      text: (f.state || "unknown") + (f.refresh_failed ? " · refresh failed" : ""),
+      title: f.last_attempt ? "Last refresh attempt " + fmtAgo(f.last_attempt) : "" })),
     el("td", { class: "num", text: f.entries ? fmtNum(f.entries) : "—" }),
     el("td", { class: "muted", style: "white-space:nowrap", text: fmtAgo(f.fetched) })))));
 }

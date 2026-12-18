@@ -30,10 +30,10 @@ from __future__ import annotations
 import ipaddress
 import logging
 import threading
-import time
 from collections import defaultdict, deque
 from typing import Any, Callable, Deque, Dict, List, Optional, Tuple
 
+from ..health import FailureCounts
 from .mitre import technique as _mitre
 from .model import Alert, AlertType, Severity
 
@@ -130,10 +130,10 @@ class AlertManager:
         # Dedup: {dedup_key → (first_seen_ts, count, original alert)}
         self._dedup: Dict[str, Tuple[float, int, Alert]] = {}
 
-        # Correlation: {src_ip → deque[(timestamp, rule_id, severity, technique, message)]}
+        # Correlation: {src_ip → deque[(timestamp, rule_id, severity, technique, message, alert_id)]}
         self._corr_window: Dict[str, Deque[Tuple[Any, ...]]] = defaultdict(deque)
         self._corr_alerted: Dict[str, float] = {}  # src_ip → last correlation alert ts
-        self._last_prune: float = time.time()
+        self._last_prune: Optional[float] = None
 
         # Alerts arrive from several threads (one capture thread per
         # interface, the LAN inventory, the C2 correlator).  The lock guards
@@ -142,6 +142,7 @@ class AlertManager:
         self._lock = threading.RLock()
 
         # Statistics
+        self.failures = FailureCounts()
         self.total_seen: int = 0
         self.total_suppressed: int = 0
         self.total_deduplicated: int = 0
@@ -190,6 +191,7 @@ class AlertManager:
             try:
                 dropped = predicate(alert)
             except Exception as exc:  # noqa: BLE001 — a broken filter must not lose alerts
+                self.failures.record("alert filter")
                 logger.error("Alert filter failed: %s", exc)
                 dropped = False
             if dropped:
@@ -198,12 +200,14 @@ class AlertManager:
 
         # Deduplication
         key = alert.dedup_key
-        now = time.time()
-        if now - self._last_prune >= 60.0:
+        # Replay may consume hours of traffic in seconds. Use the same event
+        # clock for deduplication, pruning and correlation.
+        now = alert.timestamp
+        if self._last_prune is None or now - self._last_prune >= 60.0:
             self._prune(now)
         if key in self._dedup:
             first_ts, count, original = self._dedup[key]
-            if (now - first_ts) < self.dedup_window:
+            if abs(now - first_ts) < self.dedup_window and alert.severity <= original.severity:
                 self._dedup[key] = (first_ts, count + 1, original)
                 # Swap in a new dict: outputs (outside the lock) may be iterating the old one.
                 original.evidence = {**original.evidence, "duplicate_count": count}
@@ -211,7 +215,8 @@ class AlertManager:
                 logger.debug("Deduplicated alert %s (count=%d)", key, count + 1)
                 return []
 
-        self._dedup[key] = (now, 1, alert)
+        if self.dedup_window > 0:
+            self._dedup[key] = (now, 1, alert)
         self.total_emitted += 1
         to_emit = [alert]
 
@@ -263,6 +268,7 @@ class AlertManager:
             try:
                 output.emit(alert)
             except Exception as exc:
+                self.failures.record(f"output {type(output).__name__}")
                 logger.error(
                     "Output %s failed to emit alert: %s",
                     type(output).__name__,
@@ -270,7 +276,7 @@ class AlertManager:
                 )
 
     # Tags of alerts that describe the machine or its hygiene, not an attack step.
-    _NON_ATTACK_TAGS = frozenset({"policy", "host_risk", "new_program", "baseline", "new_device"})
+    _NON_ATTACK_TAGS = frozenset({"policy", "host_risk", "new_program", "baseline", "new_device", "heartbeat", "dns_answer"})
 
     def _correlates(self, alert: Alert) -> bool:
         """
@@ -294,12 +300,24 @@ class AlertManager:
         now = alert.timestamp
         window = self._corr_window[src]
 
-        # Expire old entries
+        # Two capture threads can deliver packets slightly out of order.
+        # Keep the window ordered and ignore stale events for correlation only.
+        if window and now < window[-1][0]:
+            if window[-1][0] - now > self.correlation_window:
+                return None
+            now = window[-1][0]
         while window and (now - window[0][0]) > self.correlation_window:
             window.popleft()
 
-        window.append((now, alert.detection_id, alert.severity.value,
-                       alert.mitre_technique, alert.message))
+        entry = (alert.timestamp, alert.detection_id, alert.severity.value,
+                 alert.mitre_technique, alert.message, alert.alert_id)
+        if alert.timestamp < now:
+            pos = len(window)
+            while pos and window[pos - 1][0] > alert.timestamp:
+                pos -= 1
+            window.insert(pos, entry)
+        else:
+            window.append(entry)
 
         # Count distinct rule IDs in the window
         distinct_rules = {entry[1] for entry in window}
@@ -307,8 +325,8 @@ class AlertManager:
             return None
 
         # Suppress duplicate correlation alerts within the same window
-        last_corr = self._corr_alerted.get(src, 0.0)
-        if (now - last_corr) < self.correlation_window:
+        last_corr = self._corr_alerted.get(src)
+        if last_corr is not None and (now - last_corr) < self.correlation_window:
             return None
 
         self._corr_alerted[src] = now
@@ -318,7 +336,8 @@ class AlertManager:
         for entry in window:
             latest[entry[1]] = entry
         chain = [
-            {"time": e[0], "detection": e[1], "severity": e[2], "mitre": e[3], "message": e[4]}
+            {"time": e[0], "detection": e[1], "severity": e[2], "mitre": e[3], "message": e[4],
+             "alert_id": e[5]}
             for e in sorted(latest.values(), key=lambda e: e[0])
         ]
         tactics: List[str] = []
@@ -329,6 +348,7 @@ class AlertManager:
         span = f" spanning {', '.join(tactics)}" if len(tactics) > 1 else ""
         return Alert(
             alert_type=AlertType.CORRELATION,
+            timestamp=now,
             severity=Severity.CRITICAL,
             message=(
                 f"Multi-vector attack from {src}: "

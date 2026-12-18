@@ -1,0 +1,19 @@
+{
+  "seconds": 60.13,
+  "offered": 135000,
+  "processed": 135000,
+  "queue_peak": 8988,
+  "failures": {},
+  "reassembly": {
+    "ip_completed": 0,
+    "ip_buffered_bytes": 0,
+    "tcp_reordered": 0,
+    "tcp_retransmits": 0,
+    "tcp_buffered_bytes": 0,
+    "tcp_limits": {
+      "ranges": 0,
+      "distance": 0,
+      "memory": 0
+    }
+  }
+}

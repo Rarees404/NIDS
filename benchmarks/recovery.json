@@ -1,0 +1,47 @@
+{
+  "committed": {
+    "submitted": 125,
+    "committed": 125,
+    "recovered": 125,
+    "unflushed_lost": 0,
+    "partial_wal_cases": 8
+  },
+  "buffered": {
+    "submitted": 125,
+    "committed": 100,
+    "recovered": 100,
+    "unflushed_lost": 25,
+    "partial_wal_cases": 0
+  },
+  "critical": {
+    "submitted": 125,
+    "committed": 125,
+    "recovered": 125,
+    "unflushed_lost": 0,
+    "partial_wal_cases": 0
+  },
+  "locked": {
+    "submitted": 125,
+    "committed": 100,
+    "recovered": 125,
+    "unflushed_lost": 0,
+    "partial_wal_cases": 0
+  },
+  "sqlite_full": {
+    "page_limit": 24,
+    "committed_before": 10,
+    "pending": 100,
+    "recovered": 110
+  },
+  "volume_full": {
+    "volume_mib": 32,
+    "enospc": true,
+    "failures": {
+      "SQLite recovery write": 1
+    },
+    "recovered": 110
+  },
+  "sqlite": "3.54.0",
+  "integrity": "ok",
+  "search_index": "ok"
+}

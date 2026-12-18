@@ -1,0 +1,943 @@
+{
+  "system": "Darwin",
+  "arch": "arm64",
+  "python": "3.9.6",
+  "accuracy": {
+    "counts": {
+      "tp": 6,
+      "tn": 6,
+      "fp": 0,
+      "fn": 0
+    },
+    "precision": 1.0,
+    "recall": 1.0,
+    "cases": [
+      {
+        "case": "DNS listed.example",
+        "expected": "detector:threat_intel",
+        "observed": [
+          "detector:threat_intel"
+        ],
+        "result": "tp",
+        "packets": 1,
+        "failures": {}
+      },
+      {
+        "case": "fragmented DNS listed.example",
+        "expected": "detector:threat_intel",
+        "observed": [
+          "detector:threat_intel"
+        ],
+        "result": "tp",
+        "packets": 3,
+        "failures": {}
+      },
+      {
+        "case": "HTTP listed.example",
+        "expected": "detector:threat_intel",
+        "observed": [
+          "detector:threat_intel"
+        ],
+        "result": "tp",
+        "packets": 4,
+        "failures": {}
+      },
+      {
+        "case": "reordered HTTP listed.example",
+        "expected": "detector:threat_intel",
+        "observed": [
+          "detector:threat_intel"
+        ],
+        "result": "tp",
+        "packets": 5,
+        "failures": {}
+      },
+      {
+        "case": "DNS normal.example",
+        "expected": null,
+        "observed": [],
+        "result": "tn",
+        "packets": 1,
+        "failures": {}
+      },
+      {
+        "case": "fragmented DNS normal.example",
+        "expected": null,
+        "observed": [],
+        "result": "tn",
+        "packets": 3,
+        "failures": {}
+      },
+      {
+        "case": "HTTP normal.example",
+        "expected": null,
+        "observed": [],
+        "result": "tn",
+        "packets": 4,
+        "failures": {}
+      },
+      {
+        "case": "reordered HTTP normal.example",
+        "expected": null,
+        "observed": [],
+        "result": "tn",
+        "packets": 5,
+        "failures": {}
+      },
+      {
+        "case": "TCP 23",
+        "expected": "SIG-CRED-002",
+        "observed": [
+          "SIG-CRED-002"
+        ],
+        "result": "tp",
+        "packets": 1,
+        "failures": {}
+      },
+      {
+        "case": "TCP 443",
+        "expected": null,
+        "observed": [],
+        "result": "tn",
+        "packets": 1,
+        "failures": {}
+      },
+      {
+        "case": "UDP 192.0.2.77",
+        "expected": "detector:threat_intel",
+        "observed": [
+          "detector:threat_intel"
+        ],
+        "result": "tp",
+        "packets": 1,
+        "failures": {}
+      },
+      {
+        "case": "UDP 192.0.2.78",
+        "expected": null,
+        "observed": [],
+        "result": "tn",
+        "packets": 1,
+        "failures": {}
+      }
+    ]
+  },
+  "load": {
+    "seconds": 900.09,
+    "packets": 5620736,
+    "packets_per_second": 6245,
+    "ten_second_pps": [
+      7032,
+      6913,
+      6930,
+      6841,
+      6851,
+      6802,
+      6805,
+      6408,
+      6299,
+      6546,
+      6459,
+      6338,
+      6452,
+      6737,
+      6803,
+      6807,
+      6635,
+      6705,
+      6440,
+      6704,
+      6407,
+      6340,
+      6227,
+      6316,
+      6444,
+      6593,
+      6760,
+      6771,
+      6767,
+      6533,
+      6130,
+      6019,
+      6215,
+      6402,
+      6470,
+      6551,
+      6528,
+      6380,
+      6224,
+      6016,
+      5931,
+      6226,
+      6260,
+      6172,
+      6223,
+      6118,
+      6168,
+      6061,
+      6163,
+      5836,
+      5869,
+      5949,
+      6092,
+      6089,
+      5830,
+      5966,
+      5917,
+      6019,
+      5923,
+      5945,
+      5914,
+      5947,
+      5825,
+      6000,
+      6021,
+      6004,
+      6056,
+      6049,
+      6047,
+      6017,
+      5969,
+      5935,
+      5976,
+      5971,
+      5993,
+      6297,
+      6056,
+      6132,
+      5995,
+      5994,
+      5951,
+      6086,
+      6135,
+      5971,
+      6003,
+      5993,
+      5877,
+      6010,
+      6063
+    ],
+    "samples": [
+      {
+        "seconds": 10.05,
+        "packets": 70656,
+        "rss_mib": 95.2,
+        "storage_mib": 4.1,
+        "dropped": 0,
+        "retrying": false
+      },
+      {
+        "seconds": 20.12,
+        "packets": 140288,
+        "rss_mib": 97.3,
+        "storage_mib": 8.4,
+        "dropped": 0,
+        "retrying": false
+      },
+      {
+        "seconds": 30.17,
+        "packets": 209920,
+        "rss_mib": 100.2,
+        "storage_mib": 9.3,
+        "dropped": 0,
+        "retrying": false
+      },
+      {
+        "seconds": 40.2,
+        "packets": 278528,
+        "rss_mib": 103.0,
+        "storage_mib": 8.6,
+        "dropped": 0,
+        "retrying": false
+      },
+      {
+        "seconds": 50.21,
+        "packets": 347136,
+        "rss_mib": 103.7,
+        "storage_mib": 12.4,
+        "dropped": 0,
+        "retrying": false
+      },
+      {
+        "seconds": 60.22,
+        "packets": 415232,
+        "rss_mib": 104.3,
+        "storage_mib": 14.3,
+        "dropped": 0,
+        "retrying": false
+      },
+      {
+        "seconds": 70.23,
+        "packets": 483328,
+        "rss_mib": 105.0,
+        "storage_mib": 14.6,
+        "dropped": 0,
+        "retrying": false
+      },
+      {
+        "seconds": 80.3,
+        "packets": 547840,
+        "rss_mib": 100.5,
+        "storage_mib": 18.5,
+        "dropped": 0,
+        "retrying": false
+      },
+      {
+        "seconds": 90.37,
+        "packets": 611328,
+        "rss_mib": 64.6,
+        "storage_mib": 22.1,
+        "dropped": 0,
+        "retrying": false
+      },
+      {
+        "seconds": 100.39,
+        "packets": 676864,
+        "rss_mib": 65.3,
+        "storage_mib": 20.7,
+        "dropped": 0,
+        "retrying": false
+      },
+      {
+        "seconds": 110.45,
+        "packets": 741888,
+        "rss_mib": 65.9,
+        "storage_mib": 24.5,
+        "dropped": 0,
+        "retrying": false
+      },
+      {
+        "seconds": 120.47,
+        "packets": 805376,
+        "rss_mib": 66.5,
+        "storage_mib": 26.7,
+        "dropped": 0,
+        "retrying": false
+      },
+      {
+        "seconds": 130.55,
+        "packets": 870400,
+        "rss_mib": 67.2,
+        "storage_mib": 27.1,
+        "dropped": 0,
+        "retrying": false
+      },
+      {
+        "seconds": 140.58,
+        "packets": 937984,
+        "rss_mib": 67.9,
+        "storage_mib": 29.1,
+        "dropped": 0,
+        "retrying": false
+      },
+      {
+        "seconds": 150.59,
+        "packets": 1006080,
+        "rss_mib": 68.6,
+        "storage_mib": 31.7,
+        "dropped": 0,
+        "retrying": false
+      },
+      {
+        "seconds": 160.59,
+        "packets": 1074176,
+        "rss_mib": 69.3,
+        "storage_mib": 33.5,
+        "dropped": 0,
+        "retrying": false
+      },
+      {
+        "seconds": 170.63,
+        "packets": 1140736,
+        "rss_mib": 70.0,
+        "storage_mib": 35.7,
+        "dropped": 0,
+        "retrying": false
+      },
+      {
+        "seconds": 180.63,
+        "packets": 1207808,
+        "rss_mib": 70.6,
+        "storage_mib": 36.7,
+        "dropped": 0,
+        "retrying": false
+      },
+      {
+        "seconds": 190.65,
+        "packets": 1272320,
+        "rss_mib": 70.6,
+        "storage_mib": 37.9,
+        "dropped": 0,
+        "retrying": false
+      },
+      {
+        "seconds": 200.65,
+        "packets": 1339392,
+        "rss_mib": 70.6,
+        "storage_mib": 40.7,
+        "dropped": 0,
+        "retrying": false
+      },
+      {
+        "seconds": 210.72,
+        "packets": 1403904,
+        "rss_mib": 70.6,
+        "storage_mib": 42.4,
+        "dropped": 0,
+        "retrying": false
+      },
+      {
+        "seconds": 220.73,
+        "packets": 1467392,
+        "rss_mib": 70.5,
+        "storage_mib": 43.7,
+        "dropped": 0,
+        "retrying": false
+      },
+      {
+        "seconds": 230.77,
+        "packets": 1529856,
+        "rss_mib": 70.5,
+        "storage_mib": 45.5,
+        "dropped": 0,
+        "retrying": false
+      },
+      {
+        "seconds": 240.82,
+        "packets": 1593344,
+        "rss_mib": 70.6,
+        "storage_mib": 51.7,
+        "dropped": 0,
+        "retrying": false
+      },
+      {
+        "seconds": 250.83,
+        "packets": 1657856,
+        "rss_mib": 70.5,
+        "storage_mib": 48.4,
+        "dropped": 0,
+        "retrying": false
+      },
+      {
+        "seconds": 260.85,
+        "packets": 1723904,
+        "rss_mib": 70.5,
+        "storage_mib": 50.3,
+        "dropped": 0,
+        "retrying": false
+      },
+      {
+        "seconds": 270.92,
+        "packets": 1792000,
+        "rss_mib": 70.5,
+        "storage_mib": 53.5,
+        "dropped": 0,
+        "retrying": false
+      },
+      {
+        "seconds": 280.98,
+        "packets": 1860096,
+        "rss_mib": 70.5,
+        "storage_mib": 55.8,
+        "dropped": 0,
+        "retrying": false
+      },
+      {
+        "seconds": 291.04,
+        "packets": 1928192,
+        "rss_mib": 70.6,
+        "storage_mib": 58.4,
+        "dropped": 0,
+        "retrying": false
+      },
+      {
+        "seconds": 301.07,
+        "packets": 1993728,
+        "rss_mib": 70.6,
+        "storage_mib": 59.5,
+        "dropped": 0,
+        "retrying": false
+      },
+      {
+        "seconds": 311.1,
+        "packets": 2055168,
+        "rss_mib": 70.6,
+        "storage_mib": 59.9,
+        "dropped": 0,
+        "retrying": false
+      },
+      {
+        "seconds": 321.13,
+        "packets": 2115584,
+        "rss_mib": 70.5,
+        "storage_mib": 65.1,
+        "dropped": 0,
+        "retrying": false
+      },
+      {
+        "seconds": 331.18,
+        "packets": 2178048,
+        "rss_mib": 70.5,
+        "storage_mib": 65.9,
+        "dropped": 0,
+        "retrying": false
+      },
+      {
+        "seconds": 341.26,
+        "packets": 2242560,
+        "rss_mib": 70.5,
+        "storage_mib": 67.6,
+        "dropped": 0,
+        "retrying": false
+      },
+      {
+        "seconds": 351.31,
+        "packets": 2307584,
+        "rss_mib": 70.6,
+        "storage_mib": 70.8,
+        "dropped": 0,
+        "retrying": false
+      },
+      {
+        "seconds": 361.31,
+        "packets": 2373120,
+        "rss_mib": 70.6,
+        "storage_mib": 71.0,
+        "dropped": 0,
+        "retrying": false
+      },
+      {
+        "seconds": 371.35,
+        "packets": 2438656,
+        "rss_mib": 70.6,
+        "storage_mib": 72.4,
+        "dropped": 0,
+        "retrying": false
+      },
+      {
+        "seconds": 381.38,
+        "packets": 2502656,
+        "rss_mib": 70.6,
+        "storage_mib": 74.4,
+        "dropped": 0,
+        "retrying": false
+      },
+      {
+        "seconds": 391.42,
+        "packets": 2565120,
+        "rss_mib": 70.6,
+        "storage_mib": 75.7,
+        "dropped": 0,
+        "retrying": false
+      },
+      {
+        "seconds": 401.46,
+        "packets": 2625536,
+        "rss_mib": 70.6,
+        "storage_mib": 76.3,
+        "dropped": 0,
+        "retrying": false
+      },
+      {
+        "seconds": 411.48,
+        "packets": 2684928,
+        "rss_mib": 70.7,
+        "storage_mib": 81.7,
+        "dropped": 0,
+        "retrying": false
+      },
+      {
+        "seconds": 421.51,
+        "packets": 2747392,
+        "rss_mib": 70.7,
+        "storage_mib": 82.2,
+        "dropped": 0,
+        "retrying": false
+      },
+      {
+        "seconds": 431.57,
+        "packets": 2810368,
+        "rss_mib": 70.7,
+        "storage_mib": 81.7,
+        "dropped": 0,
+        "retrying": false
+      },
+      {
+        "seconds": 441.61,
+        "packets": 2872320,
+        "rss_mib": 70.8,
+        "storage_mib": 87.0,
+        "dropped": 0,
+        "retrying": false
+      },
+      {
+        "seconds": 451.64,
+        "packets": 2934784,
+        "rss_mib": 70.8,
+        "storage_mib": 88.9,
+        "dropped": 0,
+        "retrying": false
+      },
+      {
+        "seconds": 461.69,
+        "packets": 2996224,
+        "rss_mib": 70.8,
+        "storage_mib": 89.5,
+        "dropped": 0,
+        "retrying": false
+      },
+      {
+        "seconds": 471.73,
+        "packets": 3058176,
+        "rss_mib": 70.8,
+        "storage_mib": 90.7,
+        "dropped": 0,
+        "retrying": false
+      },
+      {
+        "seconds": 481.78,
+        "packets": 3119104,
+        "rss_mib": 70.8,
+        "storage_mib": 91.5,
+        "dropped": 0,
+        "retrying": false
+      },
+      {
+        "seconds": 491.83,
+        "packets": 3181056,
+        "rss_mib": 44.5,
+        "storage_mib": 95.3,
+        "dropped": 0,
+        "retrying": false
+      },
+      {
+        "seconds": 501.84,
+        "packets": 3239424,
+        "rss_mib": 44.0,
+        "storage_mib": 94.1,
+        "dropped": 0,
+        "retrying": false
+      },
+      {
+        "seconds": 511.87,
+        "packets": 3298304,
+        "rss_mib": 44.3,
+        "storage_mib": 98.1,
+        "dropped": 0,
+        "retrying": false
+      },
+      {
+        "seconds": 521.94,
+        "packets": 3358208,
+        "rss_mib": 44.5,
+        "storage_mib": 99.1,
+        "dropped": 0,
+        "retrying": false
+      },
+      {
+        "seconds": 531.94,
+        "packets": 3419136,
+        "rss_mib": 44.5,
+        "storage_mib": 100.0,
+        "dropped": 0,
+        "retrying": false
+      },
+      {
+        "seconds": 542.03,
+        "packets": 3480576,
+        "rss_mib": 44.5,
+        "storage_mib": 101.0,
+        "dropped": 0,
+        "retrying": false
+      },
+      {
+        "seconds": 552.13,
+        "packets": 3539456,
+        "rss_mib": 44.5,
+        "storage_mib": 109.0,
+        "dropped": 0,
+        "retrying": false
+      },
+      {
+        "seconds": 562.17,
+        "packets": 3599360,
+        "rss_mib": 44.5,
+        "storage_mib": 106.1,
+        "dropped": 0,
+        "retrying": false
+      },
+      {
+        "seconds": 572.21,
+        "packets": 3658752,
+        "rss_mib": 44.3,
+        "storage_mib": 106.9,
+        "dropped": 0,
+        "retrying": false
+      },
+      {
+        "seconds": 582.24,
+        "packets": 3719168,
+        "rss_mib": 44.3,
+        "storage_mib": 108.0,
+        "dropped": 0,
+        "retrying": false
+      },
+      {
+        "seconds": 592.27,
+        "packets": 3778560,
+        "rss_mib": 44.2,
+        "storage_mib": 112.0,
+        "dropped": 0,
+        "retrying": false
+      },
+      {
+        "seconds": 602.35,
+        "packets": 3838464,
+        "rss_mib": 43.9,
+        "storage_mib": 113.2,
+        "dropped": 0,
+        "retrying": false
+      },
+      {
+        "seconds": 612.39,
+        "packets": 3897856,
+        "rss_mib": 43.9,
+        "storage_mib": 113.8,
+        "dropped": 0,
+        "retrying": false
+      },
+      {
+        "seconds": 622.46,
+        "packets": 3957760,
+        "rss_mib": 43.9,
+        "storage_mib": 116.3,
+        "dropped": 0,
+        "retrying": false
+      },
+      {
+        "seconds": 632.48,
+        "packets": 4016128,
+        "rss_mib": 44.0,
+        "storage_mib": 116.6,
+        "dropped": 0,
+        "retrying": false
+      },
+      {
+        "seconds": 642.55,
+        "packets": 4076544,
+        "rss_mib": 44.0,
+        "storage_mib": 120.6,
+        "dropped": 0,
+        "retrying": false
+      },
+      {
+        "seconds": 652.59,
+        "packets": 4136960,
+        "rss_mib": 44.0,
+        "storage_mib": 121.7,
+        "dropped": 0,
+        "retrying": false
+      },
+      {
+        "seconds": 662.65,
+        "packets": 4197376,
+        "rss_mib": 44.0,
+        "storage_mib": 122.5,
+        "dropped": 0,
+        "retrying": false
+      },
+      {
+        "seconds": 672.71,
+        "packets": 4258304,
+        "rss_mib": 44.1,
+        "storage_mib": 123.5,
+        "dropped": 0,
+        "retrying": false
+      },
+      {
+        "seconds": 682.78,
+        "packets": 4319232,
+        "rss_mib": 44.1,
+        "storage_mib": 129.0,
+        "dropped": 0,
+        "retrying": false
+      },
+      {
+        "seconds": 692.86,
+        "packets": 4380160,
+        "rss_mib": 44.2,
+        "storage_mib": 127.0,
+        "dropped": 0,
+        "retrying": false
+      },
+      {
+        "seconds": 702.9,
+        "packets": 4440576,
+        "rss_mib": 44.2,
+        "storage_mib": 132.6,
+        "dropped": 0,
+        "retrying": false
+      },
+      {
+        "seconds": 712.94,
+        "packets": 4500480,
+        "rss_mib": 44.2,
+        "storage_mib": 132.9,
+        "dropped": 0,
+        "retrying": false
+      },
+      {
+        "seconds": 722.94,
+        "packets": 4559872,
+        "rss_mib": 44.1,
+        "storage_mib": 132.8,
+        "dropped": 0,
+        "retrying": false
+      },
+      {
+        "seconds": 732.97,
+        "packets": 4619776,
+        "rss_mib": 44.1,
+        "storage_mib": 133.9,
+        "dropped": 0,
+        "retrying": false
+      },
+      {
+        "seconds": 743.0,
+        "packets": 4679680,
+        "rss_mib": 44.1,
+        "storage_mib": 139.4,
+        "dropped": 0,
+        "retrying": false
+      },
+      {
+        "seconds": 753.08,
+        "packets": 4740096,
+        "rss_mib": 44.2,
+        "storage_mib": 138.9,
+        "dropped": 0,
+        "retrying": false
+      },
+      {
+        "seconds": 763.16,
+        "packets": 4803584,
+        "rss_mib": 44.2,
+        "storage_mib": 139.2,
+        "dropped": 0,
+        "retrying": false
+      },
+      {
+        "seconds": 773.22,
+        "packets": 4864512,
+        "rss_mib": 44.2,
+        "storage_mib": 144.4,
+        "dropped": 0,
+        "retrying": false
+      },
+      {
+        "seconds": 783.24,
+        "packets": 4925952,
+        "rss_mib": 44.2,
+        "storage_mib": 145.5,
+        "dropped": 0,
+        "retrying": false
+      },
+      {
+        "seconds": 793.32,
+        "packets": 4986368,
+        "rss_mib": 44.1,
+        "storage_mib": 146.2,
+        "dropped": 0,
+        "retrying": false
+      },
+      {
+        "seconds": 803.4,
+        "packets": 5046784,
+        "rss_mib": 44.1,
+        "storage_mib": 146.9,
+        "dropped": 0,
+        "retrying": false
+      },
+      {
+        "seconds": 813.47,
+        "packets": 5106688,
+        "rss_mib": 44.1,
+        "storage_mib": 151.4,
+        "dropped": 0,
+        "retrying": false
+      },
+      {
+        "seconds": 823.48,
+        "packets": 5167616,
+        "rss_mib": 44.1,
+        "storage_mib": 149.7,
+        "dropped": 0,
+        "retrying": false
+      },
+      {
+        "seconds": 833.49,
+        "packets": 5229056,
+        "rss_mib": 44.2,
+        "storage_mib": 152.3,
+        "dropped": 0,
+        "retrying": false
+      },
+      {
+        "seconds": 843.52,
+        "packets": 5288960,
+        "rss_mib": 44.1,
+        "storage_mib": 157.0,
+        "dropped": 0,
+        "retrying": false
+      },
+      {
+        "seconds": 853.59,
+        "packets": 5349376,
+        "rss_mib": 44.1,
+        "storage_mib": 158.7,
+        "dropped": 0,
+        "retrying": false
+      },
+      {
+        "seconds": 863.67,
+        "packets": 5409792,
+        "rss_mib": 44.1,
+        "storage_mib": 159.3,
+        "dropped": 0,
+        "retrying": false
+      },
+      {
+        "seconds": 873.69,
+        "packets": 5468672,
+        "rss_mib": 44.1,
+        "storage_mib": 159.2,
+        "dropped": 0,
+        "retrying": false
+      },
+      {
+        "seconds": 883.74,
+        "packets": 5529088,
+        "rss_mib": 44.2,
+        "storage_mib": 160.9,
+        "dropped": 0,
+        "retrying": false
+      },
+      {
+        "seconds": 893.79,
+        "packets": 5590016,
+        "rss_mib": 44.2,
+        "storage_mib": 165.6,
+        "dropped": 0,
+        "retrying": false
+      }
+    ],
+    "emitted": 175648,
+    "stored": 175648,
+    "expected_intel": 175648,
+    "stored_intel": 175648,
+    "sqlite_integrity": "ok",
+    "failures": {},
+    "dropped": 0,
+    "peak_rss_mib": 105.7
+  }
+}

@@ -55,7 +55,19 @@ def describe(alert: Dict[str, Any]) -> Guide:
                 break
     if builder is None:
         builder = _threat_intel if kind == "threat" else _generic
-    guide = builder(alert, ev, ctx)
+    if alert.get("alert_type") == "threat_intel" and "dns" in tags:
+        target = ev.get("resolved_ip") or ev.get("cname_target") or ev.get("query_name")
+        guide = _g(
+            alert.get("message") or f"DNS lookup involving {target}",
+            "A DNS lookup involved a listed indicator. A lookup alone does not establish a connection. "
+            "The DNS server is only the resolver.",
+            CHECK,
+            ["Find follow-up connections to the listed address or domain in Events.",
+             "Review the requesting program before taking action. Leave the resolver unblocked."],
+            [("Question", ev.get("query_name")), ("Indicator", target), ("Feed", ev.get("feed"))],
+        )
+    else:
+        guide = builder(alert, ev, ctx)
     guide.setdefault("details", [])
     guide["details"] = [d for d in guide["details"] + _common_details(alert, ctx) if d[1] not in (None, "")]
     return guide
@@ -324,6 +336,26 @@ def _prefetch(alert, ev, ctx) -> Guide:
     )
 
 
+def _heartbeat(alert, ev, ctx) -> Guide:
+    sent, received = ev.get("sent_bytes") or [], ev.get("received_bytes") or []
+    gaps = ev.get("intervals_seconds") or []
+    return _g(
+        f"{_who(ctx, alert.get('src_ip') or 'A device')} exchanged small messages with "
+        f"{_host(alert, ctx, ev)} about every {ev.get('period_seconds')} seconds on one TCP connection.",
+        "A steady two-way heartbeat can keep a chat session, device or VPN connected. "
+        "Remote-control software can use the same pattern. Timing alone cannot establish intent.",
+        CHECK if ev.get("handshake_seen") else HARMLESS,
+        ["Identify the program and check whether it normally keeps a connection open to this server.",
+         "Check the Detections tab for data exchanged since the first alert and any supporting alerts.",
+         "Review the executable signature and server reputation before deciding whether to block traffic."],
+        [("Exchanges", ev.get("sample_count")),
+         ("Observed gaps", ", ".join(str(x) for x in gaps) + " seconds" if gaps else None),
+         ("Sent per exchange", f"{min(sent)}–{max(sent)} bytes" if sent else None),
+         ("Received per exchange", f"{min(received)}–{max(received)} bytes" if received else None),
+         ("Connection opening", "Observed" if ev.get("handshake_seen") else "Missing from capture")],
+    )
+
+
 def _beaconing(alert, ev, ctx) -> Guide:
     host = _host(alert, ctx, ev)
     bare = not ev.get("hostname_known",
@@ -333,8 +365,7 @@ def _beaconing(alert, ev, ctx) -> Guide:
         "Software that checks in on a fixed timer is common: mail and calendar sync, update "
         "checks, chat presence. Malware that waits for commands from its operator ('command and "
         "control') does the same thing, which is why regular check-ins are flagged. "
-        + ("This one talks to a bare IP address that was never looked up in DNS, which "
-           "legitimate apps rarely do." if bare else
+        + ("PyNIDS could not confirm a DNS name. Encrypted DNS or a cached address can explain this." if bare else
            "It talks to a named server, which is the typical pattern of a normal app."),
         CHECK if bare else HARMLESS,
         (["Find out which app this is (the App field, or `sudo lsof -nP -i @" + str(alert.get("dst_ip")) + "`).",
@@ -456,22 +487,36 @@ def _correlation(alert, ev, ctx) -> Guide:
         "a stronger signal that something coordinated is happening.",
         ACT,
         ["Review the individual alerts from this address listed in the timeline.",
-         "Block the address from the dashboard if it's external and you don't recognise it."],
+         "Check the connection direction and owning program for each step before blocking any peer."],
     )
 
 
 def _threat_intel(alert, ev, ctx) -> Guide:
     indicator = ev.get("matched_indicator") or ev.get("sni") or ev.get("query_name") or alert.get("dst_ip")
+    if "inbound_probe" in (alert.get("tags") or []):
+        return _g(
+            f"An unanswered connection attempt came from {alert.get('src_ip')}.",
+            "The source appears on a threat list. No reply was observed on this flow.",
+            CHECK, ["Look for later connections or replies involving this address."],
+            [("Indicator", indicator), ("List category", ev.get("category"))],
+        )
+    status = (ctx.get("response") or {}).get("status")
+    first = {
+        "blocked": "Check the block and its expiry in Protection.",
+        "existing": "Review the existing block and its expiry in Protection.",
+        "simulated": "This was a simulation. Review the match before enabling enforcement.",
+        "failed": "The firewall action failed. Check the recorded error and Protection.",
+    }.get(status, "Verify the matched indicator and connection direction before blocking any address.")
+    if ev.get("matched_endpoint") == "destination" and (ctx.get("flow") or {}).get("outcome") == "attempt":
+        summary = f"{_who(ctx)} attempted a connection to listed IP {alert.get('dst_ip')}."
+    else:
+        summary = f"Traffic matched the listed indicator {indicator} ({ev.get('category', 'malicious')})."
     return _g(
-        f"{_who(ctx)} communicated with {indicator}, which is on a threat-intelligence blocklist "
-        f"({ev.get('category', 'malicious')}).",
+        summary,
         "Public blocklists track addresses and domains used for malware, phishing and botnets. "
-        "A match is a strong signal, though lists occasionally include shared hosting or "
-        "addresses that have since changed hands.",
-        ACT,
-        ["Block the address from the dashboard.",
-         "Check which app made the connection; if it's unfamiliar, quit it and scan your Mac.",
-         "If it was a website you trust, it may be a stale list entry."],
+        "Check for shared hosting and addresses that have changed hands.",
+        ACT if alert.get("severity") in ("HIGH", "CRITICAL") else CHECK,
+        [first, "Check the owning program and look for related connections in Events."],
         [("Indicator", indicator), ("List category", ev.get("category"))],
     )
 
@@ -606,18 +651,15 @@ def _new_device(alert, ev, ctx) -> Guide:
 def _likely_c2(alert, ev, ctx) -> Guide:
     reasons = ev.get("reasons") or []
     return _g(
-        f"{_who(ctx)} shows several independent signs of being remote-controlled by "
+        f"{_who(ctx, alert.get('src_ip') or 'A device')} shows several independent signs of being remote-controlled by "
         f"{_host(alert, ctx, ev)}.",
-        "Malware usually calls home to its operator on a timer and runs from unsigned or "
-        "hidden binaries. Each of these on its own has innocent explanations; PyNIDS raises "
-        "this alert only when two or more different ones line up for the same program and "
-        "server.",
+        "PyNIDS found at least two kinds of evidence involving this device and server. "
+        "Check whether the regular traffic, software origin or server reputation has an innocent explanation.",
         ACT,
-        ["Block the server now from this panel.",
-         "Open the program in the Connections tab: check who signed it and what starts it automatically.",
-         "Quit the process, remove its launch item, and run a malware scan. If you can't explain "
-         "it, assume the Mac is compromised and change important passwords from another device."],
-        [("Why", "; ".join(reasons)), ("Program", ev.get("exe"))],
+        ["Open the supporting alerts and confirm which device and program made the connection.",
+         "Check the program signature, startup items and expected network activity.",
+         "If the activity is unauthorized, preserve the evidence and isolate the device for investigation."],
+        [("Why", " · ".join(reasons)), ("Program", ev.get("exe"))],
     )
 
 
@@ -639,6 +681,7 @@ _BY_RULE: Dict[str, Callable[..., Guide]] = {
     "BASELINE-NEW-COUNTRY": _new_country,
     "LAN-NEW-DEVICE": _new_device,
     "HOST-C2-LIKELY": _likely_c2,
+    "BEHAVIOR-TCP-HEARTBEAT": _heartbeat,
 }
 
 _BY_TAG: List[Tuple[str, Callable[..., Guide]]] = [

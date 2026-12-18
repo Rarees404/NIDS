@@ -103,14 +103,19 @@ class Allowlist:
         ctx = d.get("context") or {}
         ev = d.get("evidence") or {}
         kind = d.get("kind") or classify(d)
-        if ctx.get("remote_host_unverified") and kind in _SECURITY_KINDS:
+        dns_indicator = kind == "threat" and ev.get("query_name") and "dns" in (d.get("tags") or [])
+        if dns_indicator:
+            # Trusting a resolver does not imply trusting every answer it returns.
+            host = ev["query_name"]
+        elif ctx.get("remote_host_unverified") and kind in _SECURITY_KINDS:
             # The name is only what the client claimed (SNI / Host header,
             # no DNS answer backs it): a host rule must not let a forged
             # name silence a security alert.  The DNS question is fair game.
             host = ev.get("query_name")
         else:
             host = ctx.get("remote_host") or ev.get("host") or ev.get("sni") or ev.get("query_name")
-        ip = ctx.get("remote_ip") or d.get("dst_ip")
+        ips = (ev.get("resolved_ip"),) if dns_indicator else (
+            ctx.get("remote_ip"), d.get("src_ip"), d.get("dst_ip"))
         with self._lock:
             for rule in self._rules:
                 if "kind" in rule and rule["kind"] != kind:
@@ -121,7 +126,7 @@ class Allowlist:
                     continue
                 if "host" in rule and not _host_matches(rule["host"], host):
                     continue
-                if "ip" in rule and rule["ip"] not in (ip, d.get("src_ip"), d.get("dst_ip")):
+                if "ip" in rule and rule["ip"] not in ips:
                     continue
                 return rule
         return None

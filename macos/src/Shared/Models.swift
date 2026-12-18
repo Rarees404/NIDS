@@ -40,6 +40,7 @@ struct WidgetSnapshot: Codable, Hashable {
     let lastAlert: BriefAlert?
     let uptime: Int
     let status: String
+    let degraded: Bool?
     // Added in 2.0.1 — optional so an older daemon still decodes.
     let recentNotable: Int?
     let recentHigh: Int?
@@ -73,6 +74,7 @@ struct AttentionItem: Codable, Hashable, Identifiable {
     /// Dashboard tab that shows this item.
     var anchor: String {
         switch action?.type {
+        case "alert": return action?.id.map { "#events/" + $0 } ?? "#events"
         case "program": return "#connections"
         case "tab": return "#" + (action?.tab ?? "overview")
         default: return "#events"
@@ -104,6 +106,7 @@ struct Rates: Codable, Hashable {
 
 struct DaemonStatus: Codable, Hashable {
     let state: String?
+    let warnings: [String]?
     let interfaces: [String]?
     let paused: Bool?
     let notifications: Bool?
@@ -190,6 +193,9 @@ struct AlertItem: Codable, Hashable, Identifiable {
     let message: String
     let ruleId: String?
     let dstIp: String?
+    let srcPort: Int?
+    let dstPort: Int?
+    let tags: [String]?
     let context: AlertContext?
     let about: AlertGuide?
     var id: String { alertId }
